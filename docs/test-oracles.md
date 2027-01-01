@@ -7,7 +7,7 @@ TestTube evaluates outcomes from structured native reports and exit codes, never
 - `PASS`: executed with at least one case, zero failures, and exit code `0`. Evidence inconsistent with this (zero executed cases, nonzero exit code, failed cases present) is rejected as an integrity error.
 - `FAIL`: contract assertion failure or nonzero exit code.
 - `CRASH`: fatal signal or Windows NTSTATUS crash exit code.
-- `TIMEOUT`: exceeded test or remaining global budget (CTest discovery shares this budget); child process tree terminated.
+- `TIMEOUT`: exceeded test or remaining global budget (CTest discovery shares this budget); child process tree terminated. If a detached grandchild holds an output pipe open after the root process exited, the run is still marked `TIMEOUT` but that grandchild may survive (see the known limitation in [security-model.md](security-model.md)).
 - `FLAKY`: reserved for mixed multi-attempt outcomes (v0.4).
 - `KNOWN_FAIL`: `FAIL` matched by a non-expired `policy.known_failures` rule whose optional `baseline_sha` pin matches the plan baseline. Original `raw_status: "FAIL"` is preserved. A raw `KNOWN_FAIL` supplied as result evidence is rejected.
 - `ERROR`: infrastructure, runner, discovery, malformed JUnit, zero-executed-cases, or partial-execution failure.
