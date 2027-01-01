@@ -1,6 +1,6 @@
 # Configuration Reference (Schema v1)
 
-Formal JSON Schemas live in `schemas/manifest.schema.json`, `schemas/policy.schema.json`, `schemas/plan.schema.json`, and `schemas/receipt.schema.json`.
+Formal JSON Schemas live in `schemas/manifest.schema.json`, `schemas/policy.schema.json`, `schemas/plan.schema.json`, `schemas/receipt.schema.json`, and `schemas/proposals.schema.json`.
 
 ## Manifest (`testtube.manifest.json`)
 
@@ -37,6 +37,15 @@ Formal JSON Schemas live in `schemas/manifest.schema.json`, `schemas/policy.sche
 - `plan.json` includes `impact_summary` with `base_sha`, `head_sha`, `comparison_method`, `changed_files`, `changes`, `fallback_reason`, `coverage_gaps`, `affected_contracts`, `unmapped_files`, `deleted_tests`, and `disabled_tests`. Per-test `selection_reason` / `exclusion_reason` record the rule that selected or excluded each test; `matched_changed_files` records the exact changed files that caused a selection.
 - Coverage gaps list affected contracts with zero enabled tests mapped to them; they are reported in `plan.json` and `report.md` and never silently ignored.
 - `testtube explain --plan PLAN --test TEST_ID` prints the decision, `selection_reason`/`exclusion_reason`, matching changed files, plan fallback reason, and policy/tag rule. New optional fields are omitted from the canonical plan hash payload when empty/default so v0.1 plans continue to verify.
+
+## Advisory Proposals (`testtube propose`, `--propose`)
+
+- `testtube propose --project DIR --manifest FILE [--policy FILE] [--base REF] [--head REF] [--plan PLAN] [--out FILE]` emits deterministic, structured advisory proposals as JSON. It works from a manifest alone (coverage gaps), from `--base`/`--head` impact analysis (coverage gaps + unmapped changed files), or from a frozen `--plan` (`impact_summary`).
+- Proposal payloads use `schema_version: 1` and match `schemas/proposals.schema.json`:
+  - top level: `advisory_only: true`, `project`, `manifest_hash`, `plan_hash`, `coverage_gaps`, `unmapped_files`, `proposal_count`, `proposals`;
+  - each proposal: `id` / `proposal_id`, `kind` (`coverage_gap` or `unmapped_change`), `suggested_test_id`, `target_paths`, `contracts`, `rationale`, `confidence` (0..1 heuristic), and `advisory_only: true`.
+- Proposals are strictly non-authoritative: they never auto-enable tests, never modify manifests or policies, and never change plan selection, plan hashes, or verification gate verdicts. Suggested test IDs are deterministic (`PROP-COVERAGE-...`, `PROP-UNMAPPED-...`).
+- `plan --propose` attaches the advisory `proposals` object to stdout and the plan file (outside the canonical hash payload) and can write a separate file with `--proposals-out FILE`. `explain --propose` adds `proposals` to the explanation JSON (optionally with `--manifest FILE` for richer target paths). `report.md` renders an "Advisory Proposals (Non-Authoritative)" section when proposals exist.
 
 ## Execution Evidence Rules
 

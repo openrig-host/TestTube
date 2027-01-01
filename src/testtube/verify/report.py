@@ -4,10 +4,25 @@ from __future__ import annotations
 
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from typing import Any
 
+from testtube.adapt.proposals import ProposalReport, generate_proposals
 from testtube.constants import JUNIT_FILENAME, RECEIPT_FILENAME, REPORT_MD_FILENAME, GateState, TestStatus
 from testtube.core.artifacts import write_json
 from testtube.models import VerificationReceipt
+
+
+def _proposal_payload(receipt: VerificationReceipt, proposals: ProposalReport | dict[str, Any] | None) -> dict[str, Any] | None:
+    if isinstance(proposals, ProposalReport):
+        return proposals.to_dict()
+    if isinstance(proposals, dict):
+        return proposals
+    if proposals is None and receipt.impact_summary:
+        return generate_proposals(
+            impact_summary=receipt.impact_summary,
+            project=receipt.project,
+        ).to_dict()
+    return None
 
 
 def render_junit_xml(receipt: VerificationReceipt) -> str:
@@ -92,7 +107,10 @@ def render_junit_xml(receipt: VerificationReceipt) -> str:
     return '<?xml version="1.0" encoding="UTF-8"?>\n' + ET.tostring(suite, encoding="unicode") + "\n"
 
 
-def render_markdown_report(receipt: VerificationReceipt) -> str:
+def render_markdown_report(
+    receipt: VerificationReceipt,
+    proposals: ProposalReport | dict[str, Any] | None = None,
+) -> str:
     lines: list[str] = [
         f"# TestTube Verification Report: {receipt.project}",
         "",
@@ -134,6 +152,31 @@ def render_markdown_report(receipt: VerificationReceipt) -> str:
             lines.append(f"- **Coverage gaps (affected contracts with zero enabled tests):** {', '.join(f'`{gap}`' for gap in coverage_gaps)}")
         else:
             lines.append("- **Coverage gaps:** none")
+
+    proposal_payload = _proposal_payload(receipt, proposals)
+    if proposal_payload is not None:
+        proposal_items = list(proposal_payload.get("proposals", []) or [])
+        if proposal_items:
+            lines.extend(
+                [
+                    "",
+                    "## Advisory Proposals (Non-Authoritative)",
+                    "",
+                    "- **Advisory only:** `true` (proposals never alter plans, manifests, policies, or gate verdicts)",
+                ]
+            )
+            for item in proposal_items:
+                advisory_value = "true" if item.get("advisory_only", True) else "false"
+                lines.append(
+                    f"- **{item.get('proposal_id', '')}** (`{item.get('kind', '')}`, "
+                    f"suggested test: `{item.get('suggested_test_id', '')}`, "
+                    f"confidence: `{item.get('confidence', '')}`, "
+                    f"advisory_only: `{advisory_value}`)"
+                )
+                targets = list(item.get("target_paths", []) or [])
+                if targets:
+                    lines.append(f"  - Target paths: {', '.join(f'`{path}`' for path in targets)}")
+                lines.append(f"  - Rationale: {item.get('rationale', '')}")
 
     lines.extend(
         [
@@ -197,7 +240,11 @@ def render_markdown_report(receipt: VerificationReceipt) -> str:
     return "\n".join(lines)
 
 
-def write_verification_reports(receipt: VerificationReceipt, out_dir: Path) -> dict[str, Path]:
+def write_verification_reports(
+    receipt: VerificationReceipt,
+    out_dir: Path,
+    proposals: ProposalReport | dict[str, Any] | None = None,
+) -> dict[str, Path]:
     resolved = out_dir.resolve()
     resolved.mkdir(parents=True, exist_ok=True)
     receipt_path = resolved / RECEIPT_FILENAME
@@ -205,7 +252,7 @@ def write_verification_reports(receipt: VerificationReceipt, out_dir: Path) -> d
     report_path = resolved / REPORT_MD_FILENAME
     write_json(receipt_path, receipt.to_dict())
     junit_path.write_text(render_junit_xml(receipt), encoding="utf-8")
-    report_path.write_text(render_markdown_report(receipt), encoding="utf-8")
+    report_path.write_text(render_markdown_report(receipt, proposals=proposals), encoding="utf-8")
     return {
         "receipt": receipt_path,
         "junit": junit_path,

@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.0 — 2027-01-01
+
+Milestone 3 (`v0.3` — Advisory Coverage Proposals), with 11 new tests (`tests/test_proposals.py`; suite now 88 tests).
+
+- Adapt: new `adapt/proposals.py` (Python standard library only, zero network/API dependencies) inspects `coverage_gaps`, unmapped changed files, and manifest contracts/tests to emit deterministic, structured advisory proposals with `suggested_test_id`, `target_paths`, `contracts`, `rationale`, `confidence`, and `advisory_only: true`. Includes manifest-only coverage-gap detection and `proposals_from_plan()`.
+- Non-authoritative by construction: proposals never auto-enable tests, never mutate manifests or policies, and never alter planner selection, deterministic plan hashes, or v0.1/v0.2 gate verdicts.
+- CLI: new `testtube propose` command (manifest-only, `--base`/`--head`, or frozen `--plan` input, optional `--out`); optional `--propose` flag on `plan` and `explain` (`--proposals-out` and optional `explain --manifest`). `plan --propose` attaches advisory proposals outside the canonical hash payload so plan hashes remain unchanged.
+- Reports/schema: `report.md` renders an "Advisory Proposals (Non-Authoritative)" section; added versioned `schemas/proposals.schema.json` (`schema_version: 1`) and optional `proposals` property to `plan.schema.json`.
+- Docs/tests: updated `README.md`, `docs/architecture.md`, `docs/configuration.md`, `CHANGELOG.md`; added 11 unit/CLI/report tests in `tests/test_proposals.py`; version bumped to `0.3.0`.
+- Compatibility: all 77 prior tests pass unchanged.
+
 ## 0.2.0 — 2027-01-01
 
 Milestone 2 (`v0.2` Adapt — change-aware test selection), with 16 new tests (`tests/test_adapt_impact.py`; suite now 77 tests).

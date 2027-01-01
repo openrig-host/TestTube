@@ -21,6 +21,8 @@ Known limitation: if a detached grandchild keeps an output pipe open after the r
   - Caps persisted stdout/stderr logs at `262144` bytes.
   - Redacts common bearer tokens, GitHub PATs, API keys, query-string tokens, and `password=`/`token=` patterns before writing logs or receipts.
   - Artifact digests hash the exact executables the adapters recorded as invoked, not hardcoded build-tree filenames.
+- `src/testtube/adapt/proposals.py`:
+  - Advisory-only by construction: reads `coverage_gaps`, unmapped changed files, and manifest contracts/tests; never enables tests, mutates manifests/policies, or alters plan hashes or gate verdicts. Emits deterministic JSON validated by `schemas/proposals.schema.json` with `advisory_only: true`.
 - `src/testtube/verify/evaluator.py`:
   - Verifies canonical SHA-256 hashes linking plan, manifest, candidate SHA, and policy.
   - Enforces policy binding: unbound plans cannot be verified against policies with mandatory requirements, and bound plans must match the verification policy hash.
