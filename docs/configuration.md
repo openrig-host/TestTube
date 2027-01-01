@@ -16,7 +16,27 @@ Formal JSON Schemas live in `schemas/manifest.schema.json`, `schemas/policy.sche
   - `required`: boolean (default `true`).
   - `enabled`: boolean (default `true`).
   - `required_capabilities`: list of capability strings required before executing the test.
-  - `cwd`, `build_dir`, `paths`: project-relative paths with no `..` traversal. Out-of-tree CMake build directories are passed via CLI `--build-dir`.
+  - `cwd`, `build_dir`, `paths`: project-relative paths with no `..` traversal. Out-of-tree CMake build directories are passed via CLI `--build-dir`. `paths` entries use exact file matching or directory-prefix matching after POSIX slash normalization.
+- Change-aware fallback configuration (optional, top level or under `impact`):
+  - `fallback_globs`: extra glob patterns whose changes force a conservative full-suite fallback (e.g. `config/*.ini`).
+  - `fallback_prefixes`: extra directory prefixes whose changes force full-suite fallback (e.g. `schema/`).
+  - Default global fallback patterns include `CMakeLists.txt` (any directory), `CMakePresets.json`, `pyproject.toml`, `setup.py`, `setup.cfg`, `Makefile`, `meson.build`, `build.gradle*`, `Cargo.toml`, and `.github/workflows/*`.
+
+## Change-Aware Planning (`--base` / `--head`)
+
+- Passing `--base` and/or `--head` to `plan` or `check` resolves both refs to commit SHAs (omitted refs default to `HEAD`) and records the resolved SHAs plus the exact comparison method in `plan.json` (`impact_summary`).
+- Added, modified, deleted, copied, and renamed paths are read from `git diff --name-status -M`; renames record both `old_path` and `path`, and both paths participate in impact matching. Dirty and untracked working-tree files are always read from `git status --porcelain --untracked-files=all`.
+- Each changed path is matched against every test's declared `paths` (exact file or directory prefix, normalized POSIX slashes).
+- Mandatory scope is always retained: tests in policy `required_tiers`, carrying policy `required_tags`, or tagged `smoke` / `critical` remain selected and `required: true` even when no changed file maps to them.
+- Conservative full-suite fallback (`fallback_reason` recorded in the plan) triggers when:
+  - git history is unavailable, the project is not a repository, base/head cannot be resolved, or git diff/status fails;
+  - a test present at base was deleted or changed from enabled to disabled at head;
+  - the manifest file or policy file itself changed;
+  - a global build/config file changed (defaults above, or manifest `fallback_globs`/`fallback_prefixes`);
+  - any changed file matches zero declared test paths (unmapped).
+- `plan.json` includes `impact_summary` with `base_sha`, `head_sha`, `comparison_method`, `changed_files`, `changes`, `fallback_reason`, `coverage_gaps`, `affected_contracts`, `unmapped_files`, `deleted_tests`, and `disabled_tests`. Per-test `selection_reason` / `exclusion_reason` record the rule that selected or excluded each test; `matched_changed_files` records the exact changed files that caused a selection.
+- Coverage gaps list affected contracts with zero enabled tests mapped to them; they are reported in `plan.json` and `report.md` and never silently ignored.
+- `testtube explain --plan PLAN --test TEST_ID` prints the decision, `selection_reason`/`exclusion_reason`, matching changed files, plan fallback reason, and policy/tag rule. New optional fields are omitted from the canonical plan hash payload when empty/default so v0.1 plans continue to verify.
 
 ## Execution Evidence Rules
 

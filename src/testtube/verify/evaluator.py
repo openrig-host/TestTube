@@ -388,6 +388,7 @@ def evaluate_run(
         finished_at=str(raw_results.get("finished_at", "")),
         verified_at=utc_now_iso(),
         testtube_version=__version__,
+        impact_summary=dict(plan.impact_summary) if isinstance(plan.impact_summary, dict) else {},
     )
 
 

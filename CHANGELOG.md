@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.0 — 2027-01-01
+
+Milestone 2 (`v0.2` Adapt — change-aware test selection), with 16 new tests (`tests/test_adapt_impact.py`; suite now 77 tests).
+
+- Adapt: new `adapt/git_diff.py` resolves `--base`/`--head` refs to commit SHAs (defaulting to `HEAD`), records the comparison method, parses `git diff --name-status -M` for added, modified, deleted, copied, and renamed paths (renames carry both old and new paths), and explicitly includes dirty and untracked working-tree files from `git status --porcelain --untracked-files=all`. Unavailable git history, unresolvable refs, or failed commands fail closed with an explicit error.
+- Adapt: new `adapt/impact.py` maps changed paths to manifest tests and contracts by exact file or directory prefix (normalized POSIX slashes), retains mandatory scope (`required_tiers`, `required_tags`, `smoke`, `critical` tags), reports coverage gaps for contracts with zero enabled tests, and triggers conservative full-suite fallback with a recorded `fallback_reason` for manifest/policy changes, global build/config file changes (configurable `fallback_globs`/`fallback_prefixes` with sensible defaults), unmapped changed files, deleted or disabled tests, and unavailable git history.
+- Planner/CLI: `build_plan()` accepts `project_root`, `base`, `head`, manifest/policy paths, and precomputed diff/impact; `plan` and `check` wire `--base`/`--head` into change-aware selection, preserve deterministic `tier_rank`/`test_id` ordering, and emit explicit per-test `selection_reason`/`exclusion_reason` plus `matched_changed_files`. Omitting `--base`/`--head` preserves the v0.1 static tier planner.
+- Explain: `testtube explain` now reports matched changed files, all changed files, plan fallback reason, policy/tag rules, and `selection_reason`/`exclusion_reason`.
+- Verify/report: `plan.json`, `receipt.json`, and `report.md` include `impact_summary` (resolved refs/SHAs, comparison method, changed files, fallback reason, coverage gaps, affected contracts).
+- Compatibility: new optional fields (`impact_summary`, `matched_changed_files`, `exclusion_reason`, manifest fallback config) are omitted from canonical hash payloads when empty/default, so existing v0.1 plans, manifests, and hashes remain valid; all 61 prior tests pass unchanged.
+- Docs/schema: updated `README.md`, `docs/architecture.md`, `docs/configuration.md`, JSON Schemas (`plan`, `manifest`, `receipt`), and bumped version to `0.2.0`.
+
 ## 0.1.2 — 2027-01-01
 
 Remediation of the v0.1.1 independent retest findings (two High, two Medium), with 5 additional regression tests (suite now 59).
