@@ -158,6 +158,8 @@ def _parse_contract(raw: Any, index: int) -> Contract:
         raise ValidationError(f"{context}: must be an object")
     contract_id = _require_id(_require_non_empty_str(raw, "id", context), context)
     owner = _require_non_empty_str(raw, "owner", context)
+    if any(ord(char) < 32 or ord(char) == 127 for char in raw["owner"]):
+        owner = raw["owner"]
     intent = _require_non_empty_str(raw, "intent", context)
     status = _optional_str(raw, "status", context, ContractStatus.APPROVED.value)
     if status not in {item.value for item in ContractStatus}:
