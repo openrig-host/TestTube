@@ -3,14 +3,14 @@
 **Date:** 2027-01-01  
 **TestTube branch:** `feat/v0.1-core-verify` (off `main` at `3b71e3d`)  
 **TestTube license:** GNU General Public License v3.0 (preserved from `openrig-host/TestTube/LICENSE`)  
-**Isolated Fanfare checkout:** `C:\fanfare-testtube` on branch `qa/testtube-integration`  
-**Isolated Fanfare build dir:** `C:\fanfare-testtube-build` (out-of-tree so the checkout stays clean)  
+**Isolated Fanfare checkout:** `<fanfare-checkout>` on branch `qa/testtube-integration`  
+**Isolated Fanfare build dir:** `<fanfare-build-dir>` (out-of-tree so the checkout stays clean)  
 **Fanfare trunk baseline SHA:** `f34d6f685b074c7a3cb291836e2930d5fa20e5a0` (includes PR #62 Batch A1a and PR #64 roadmap refresh)
 
 ## 1. Non-Interference Boundaries
 
-- Do not touch `Y:\Antigravity\fanfare` (active `feat/pkcubed-pianos` branch with uncommitted work).
-- Do not touch `C:\Users\dwaug\.gemini\antigravity\worktrees\fanfare\roving_star_roams_08h02` (active PR #63 remediation worktree `fix/v211-grand73-persistence-and-cc-race`).
+- Do not modify active feature-branch checkouts with uncommitted work.
+- Do not modify active remediation worktrees belonging to other PRs.
 - Never terminate any running `Fanfare.exe` instance.
 - Do not modify Fanfare production C++ files from TestTube integration work.
 - Do not push to `openrig-host/TestTube` or `openrig-host/fanfare` or publish release tags without maintainer sign-off.
@@ -36,8 +36,8 @@
 - Python: `3.14.3`
 - Git: `2.53.0`
 - Compiler / Generator: Visual Studio 18 2026 Community (`MSVC 14.51.36231`, `Visual Studio 18 2026`)
-- CMake / CTest: VS 2026 bundled CMake 4.3 (`C:\Program Files\Microsoft Visual Studio\18\Community\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\`)
-- JUCE: `C:\JUCE` (JUCE 8 with bundled ASIO headers at `modules/juce_audio_devices/native/asio/asio.h`)
+- CMake / CTest: Visual Studio 2026 bundled CMake 4.3
+- JUCE: JUCE 8 (`<juce-root>`, with bundled ASIO headers at `modules/juce_audio_devices/native/asio/asio.h`)
 - Existing Fanfare CTest targets on `trunk`: `selftest_unit`, `selftest_offline_render`, `audio_path_scan`
 
 ## 4. Fanfare Active Branch & PR Context (2027-01-01)
@@ -105,7 +105,7 @@ Status reflects verified repository state at `f34d6f6` compared against `Fanfare
 
 ## 6. Baseline Execution Results
 
-Executed live via TestTube v0.1.0 against `C:\fanfare-testtube` (`qa/testtube-integration` @ `68cbf725550a6663fa3bc7925deb52193be5f6c6`, branched directly off `trunk` `f34d6f685b074c7a3cb291836e2930d5fa20e5a0`), built out-of-tree at `C:\fanfare-testtube-build` (`Release`, MSVC 19.51, CMake/CTest 4.3.1, JUCE 8 at `C:\JUCE` with ASIO).
+Executed live via TestTube v0.1.0 against an isolated Fanfare checkout (`qa/testtube-integration` @ `68cbf725550a6663fa3bc7925deb52193be5f6c6`, branched directly off `trunk` `f34d6f685b074c7a3cb291836e2930d5fa20e5a0`), built out-of-tree (`Release`, MSVC 19.51, CMake/CTest 4.3.1, JUCE 8 with ASIO).
 
 - **Run ID:** `852eefca336e` (`2027-01-01T15:12:16Z` to `2027-01-01T15:13:49Z`)
 - **Gate:** `PASS` (`release_eligible: true`, `tree_dirty: false`, `snapshot_changed: false`, exit `0`)

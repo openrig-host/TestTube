@@ -12,23 +12,23 @@ Fanfare (`https://github.com/openrig-host/fanfare`) is the first reference appli
 
 ```powershell
 # Configure and build only the headless selftest target
-cmake -S C:\fanfare-testtube -B C:\fanfare-testtube-build -G "Visual Studio 18 2026" -DJUCE_ROOT=C:/JUCE
-cmake --build C:\fanfare-testtube-build --config Release --target selftest -- /m
+cmake -S <fanfare-checkout> -B <fanfare-build-dir> -G "Visual Studio 18 2026" -DJUCE_ROOT=<juce-root>
+cmake --build <fanfare-build-dir> --config Release --target selftest -- /m
 
 # Verify discovery and run Fanfare Tier 0/1 checks via TestTube
-$env:PYTHONPATH = "y:\Antigravity\TestTube\src"
+$env:PYTHONPATH = "<testtube-checkout>\src"
 python -m testtube doctor `
-  --project C:\fanfare-testtube `
-  --manifest C:\fanfare-testtube\qa\testtube\manifest.json `
-  --build-dir C:\fanfare-testtube-build `
+  --project <fanfare-checkout> `
+  --manifest <fanfare-checkout>\qa\testtube\manifest.json `
+  --build-dir <fanfare-build-dir> `
   --config Release
 
 python -m testtube check `
-  --project C:\fanfare-testtube `
-  --manifest C:\fanfare-testtube\qa\testtube\manifest.json `
-  --policy C:\fanfare-testtube\qa\testtube\policy.json `
+  --project <fanfare-checkout> `
+  --manifest <fanfare-checkout>\qa\testtube\manifest.json `
+  --policy <fanfare-checkout>\qa\testtube\policy.json `
   --tier pr `
-  --build-dir C:\fanfare-testtube-build `
+  --build-dir <fanfare-build-dir> `
   --config Release
 ```
 
