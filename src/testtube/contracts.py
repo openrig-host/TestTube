@@ -158,6 +158,8 @@ def _parse_contract(raw: Any, index: int) -> Contract:
         raise ValidationError(f"{context}: must be an object")
     contract_id = _require_id(_require_non_empty_str(raw, "id", context), context)
     owner = _require_non_empty_str(raw, "owner", context)
+    if any(ord(char) < 32 or ord(char) == 127 for char in raw["owner"]):
+        owner = raw["owner"]
     intent = _require_non_empty_str(raw, "intent", context)
     status = _optional_str(raw, "status", context, ContractStatus.APPROVED.value)
     if status not in {item.value for item in ContractStatus}:
@@ -400,6 +402,45 @@ def load_policy(path: Path) -> Policy:
     return parse_policy(load_json_object(path), source_path=str(path.resolve()))
 
 
+_IMPACT_STRING_ARRAYS = (
+    "changed_files",
+    "coverage_gaps",
+    "affected_contracts",
+    "unmapped_files",
+    "deleted_tests",
+    "disabled_tests",
+)
+_IMPACT_STRING_FIELDS = (
+    "base_ref",
+    "head_ref",
+    "base_sha",
+    "head_sha",
+    "comparison_method",
+    "fallback_reason",
+    "git_error",
+)
+_IMPACT_BOOL_FIELDS = ("fallback", "git_ok")
+
+
+def _validate_impact_summary(impact_summary: dict[str, Any]) -> None:
+    """Fail closed on malformed ``impact_summary`` types (per plan schema)."""
+    for key in _IMPACT_STRING_ARRAYS:
+        if key in impact_summary:
+            value = impact_summary[key]
+            if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+                raise ValidationError(f"plan: impact_summary.{key} must be a list of strings")
+    for key in _IMPACT_STRING_FIELDS:
+        if key in impact_summary and not isinstance(impact_summary[key], str):
+            raise ValidationError(f"plan: impact_summary.{key} must be a string")
+    for key in _IMPACT_BOOL_FIELDS:
+        if key in impact_summary and not isinstance(impact_summary[key], bool):
+            raise ValidationError(f"plan: impact_summary.{key} must be a boolean")
+    if "changes" in impact_summary:
+        changes = impact_summary["changes"]
+        if not isinstance(changes, list) or not all(isinstance(item, dict) for item in changes):
+            raise ValidationError("plan: impact_summary.changes must be a list of objects")
+
+
 def parse_plan(raw: dict[str, Any]) -> RunPlan:
     schema_version = _require_schema_version(raw, "plan")
     project = _require_non_empty_str(raw, "project", "plan")
@@ -419,6 +460,7 @@ def parse_plan(raw: dict[str, Any]) -> RunPlan:
     if not isinstance(impact_summary_raw, dict):
         raise ValidationError("plan: 'impact_summary' must be an object")
     impact_summary = dict(impact_summary_raw)
+    _validate_impact_summary(impact_summary)
 
     raw_selected = raw.get("selected")
     if not isinstance(raw_selected, list):

@@ -45,6 +45,7 @@
         "disabled_tests": { "type": "array", "items": { "type": "string" } }
       }
     },
+    "proposals": { "$ref": "proposals.schema.json" },
     "selected": {
       "type": "array",
       "items": {

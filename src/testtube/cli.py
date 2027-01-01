@@ -10,6 +10,7 @@ from typing import Sequence
 
 from testtube import __version__
 from testtube.adapt.planner import build_plan, explain_test
+from testtube.adapt.proposals import generate_proposals
 from testtube.constants import DEFAULT_RUN_DIR_NAME, ExitCode, GateState
 from testtube.contracts import (
     ValidationError,
@@ -120,18 +121,31 @@ def _cmd_plan(args: argparse.Namespace) -> int:
         policy_path=policy_path,
     )
     out_path = Path(args.out).resolve()
-    write_json(out_path, plan.to_dict())
-    _print_json(
-        {
-            "plan": str(out_path),
-            "plan_hash": plan.plan_hash,
-            "tier": plan.tier,
-            "selected": len(plan.selected),
-            "excluded": len(plan.excluded),
-            "fallback_reason": plan.fallback_reason,
-            "coverage_gaps": list(plan.impact_summary.get("coverage_gaps", [])),
-        }
-    )
+    plan_payload = plan.to_dict()
+    output_payload: dict[str, object] = {
+        "plan": str(out_path),
+        "plan_hash": plan.plan_hash,
+        "tier": plan.tier,
+        "selected": len(plan.selected),
+        "excluded": len(plan.excluded),
+        "fallback_reason": plan.fallback_reason,
+        "coverage_gaps": list(plan.impact_summary.get("coverage_gaps", [])),
+    }
+    if args.propose:
+        report = generate_proposals(
+            manifest=manifest,
+            impact_summary=plan.impact_summary,
+            plan=plan,
+            project_root=project_root,
+        )
+        proposal_payload = report.to_dict()
+        plan_payload["proposals"] = proposal_payload
+        output_payload["proposals"] = proposal_payload
+        proposals_out = getattr(args, "proposals_out", None)
+        if proposals_out:
+            write_json(Path(proposals_out).resolve(), proposal_payload)
+    write_json(out_path, plan_payload)
+    _print_json(output_payload)
     return int(ExitCode.PASS)
 
 
@@ -215,7 +229,13 @@ def _cmd_check(args: argparse.Namespace) -> int:
         expected_manifest_hash=manifest.manifest_hash,
     )
     receipt = evaluate_run(plan, results.to_dict(), policy)
-    paths = write_verification_reports(receipt, out_dir)
+    report = generate_proposals(
+        manifest=manifest,
+        impact_summary=plan.impact_summary,
+        plan=plan,
+        project_root=project_root,
+    )
+    paths = write_verification_reports(receipt, out_dir, proposals=report)
     _print_json(
         {
             "gate": receipt.gate.value,
@@ -286,7 +306,68 @@ def _cmd_explain(args: argparse.Namespace) -> int:
     if explanation is None:
         print(f"Test ID not present in plan: {args.test}", file=sys.stderr)
         return int(ExitCode.CONFIG_ERROR)
+    if args.propose:
+        manifest_path = Path(args.manifest).resolve() if args.manifest else None
+        manifest = load_manifest(manifest_path) if manifest_path else None
+        project_root = manifest_path.parent if manifest_path else None
+        report = generate_proposals(
+            manifest=manifest,
+            impact_summary=plan.impact_summary,
+            plan=plan,
+            project_root=project_root,
+        )
+        proposal_payload = report.to_dict()
+        explanation["proposals"] = proposal_payload
+        proposals_out = getattr(args, "proposals_out", None)
+        if proposals_out:
+            write_json(Path(proposals_out).resolve(), proposal_payload)
     _print_json(explanation)
+    return int(ExitCode.PASS)
+
+
+def _cmd_propose(args: argparse.Namespace) -> int:
+    manifest_path = Path(args.manifest).resolve() if args.manifest else None
+    manifest = load_manifest(manifest_path) if manifest_path else None
+    policy_path = Path(args.policy).resolve() if args.policy else None
+    policy = load_policy(policy_path) if policy_path else None
+    if manifest is None and not args.plan:
+        raise ValidationError("propose requires --manifest or --plan")
+    if args.project:
+        project_root = Path(args.project).resolve()
+    elif manifest_path is not None:
+        project_root = manifest_path.parent
+    else:
+        project_root = Path.cwd().resolve()
+
+    plan_obj = None
+    if args.plan:
+        plan_obj = load_plan(Path(args.plan))
+        if manifest is not None and plan_obj.manifest_hash and plan_obj.manifest_hash != manifest.manifest_hash:
+            raise ValidationError(
+                "propose: --plan manifest_hash does not match --manifest"
+            )
+    elif manifest is not None and (args.base is not None or args.head is not None):
+        plan_obj = build_plan(
+            manifest,
+            tier=args.tier or (policy.tier if policy else "pr"),
+            policy=policy,
+            project_root=project_root,
+            base=args.base,
+            head=args.head,
+            manifest_path=manifest_path,
+            policy_path=policy_path,
+        )
+    impact_summary = plan_obj.impact_summary if plan_obj is not None else None
+    report = generate_proposals(
+        manifest=manifest,
+        impact_summary=impact_summary,
+        plan=plan_obj,
+        project_root=project_root,
+    )
+    payload = report.to_dict()
+    if args.out:
+        write_json(Path(args.out).resolve(), payload)
+    _print_json(payload)
     return int(ExitCode.PASS)
 
 
@@ -334,6 +415,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_plan.add_argument("--head")
     p_plan.add_argument("--tier")
     p_plan.add_argument("--out", required=True)
+    p_plan.add_argument("--propose", action="store_true", help="Attach advisory-only coverage proposals.")
+    p_plan.add_argument("--proposals-out")
     p_plan.set_defaults(handler=_cmd_plan)
 
     p_run = sub.add_parser("run", help="Execute a frozen RunPlan and persist raw evidence.")
@@ -367,7 +450,24 @@ def build_parser() -> argparse.ArgumentParser:
     p_explain = sub.add_parser("explain", help="Explain why a test ID was selected or excluded.")
     p_explain.add_argument("--plan", required=True)
     p_explain.add_argument("--test", required=True)
+    p_explain.add_argument("--manifest")
+    p_explain.add_argument("--propose", action="store_true", help="Include advisory-only coverage proposals.")
+    p_explain.add_argument("--proposals-out")
     p_explain.set_defaults(handler=_cmd_explain)
+
+    p_propose = sub.add_parser(
+        "propose",
+        help="Emit deterministic advisory-only coverage proposals (never mutates manifests or policies).",
+    )
+    p_propose.add_argument("--project")
+    p_propose.add_argument("--manifest")
+    p_propose.add_argument("--policy")
+    p_propose.add_argument("--base")
+    p_propose.add_argument("--head")
+    p_propose.add_argument("--tier")
+    p_propose.add_argument("--plan")
+    p_propose.add_argument("--out")
+    p_propose.set_defaults(handler=_cmd_propose)
 
     return parser
 
