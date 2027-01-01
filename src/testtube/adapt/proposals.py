@@ -76,17 +76,18 @@ def _string_list(summary: dict[str, Any], key: str) -> list[str]:
     items: list[str] = []
     for entry in value:
         if isinstance(entry, str) and entry.strip():
-            items.append(entry.strip())
+            items.append(entry if key == "unmapped_files" else entry.strip())
     return items
 
 
 def _safe_relative_path(value: str) -> str:
     """Normalize an untrusted path and reject unsafe forms (fail closed)."""
-    raw = str(value or "").strip()
+    raw = str(value or "")
     if not raw:
         return ""
     if _CONTROL_RE.search(raw):
         return ""
+    raw = raw.strip()
     if "://" in raw or "@" in raw:
         return ""
     normalized = normalize_posix_path(raw)

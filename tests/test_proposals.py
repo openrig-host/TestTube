@@ -624,6 +624,24 @@ class TestProposalAuditRemediation(unittest.TestCase):
         self.assertEqual(parsed.impact_summary["coverage_gaps"], ["C.GAP"])
         self.assertEqual(canonical_sha256(parsed.payload_without_hash()), valid["plan_hash"])
 
+    def test_changes_entries_must_be_objects(self) -> None:
+        manifest = parse_manifest(_sample_tests_payload())
+        raw = build_plan(manifest, tier="pr").to_dict()
+        raw["impact_summary"] = {"changes": [42]}
+        with self.assertRaises(ValidationError):
+            parse_plan(raw)
+
+    def test_path_controls_at_boundaries_are_rejected(self) -> None:
+        report = generate_proposals(impact_summary={
+            "unmapped_files": ["src/tab.py\t", "\nsrc/newline.py", "src/good.py"]
+        })
+        self.assertEqual(report.unmapped_files, ("src/good.py",))
+        payload = _sample_tests_payload()
+        payload["contracts"][1]["owner"] = "src/owner.py\t"
+        report = generate_proposals(manifest=parse_manifest(payload))
+        gap = next(p for p in report.proposals if p.kind == "coverage_gap")
+        self.assertNotIn("src/owner.py", gap.target_paths)
+
     def test_p1_2_traversal_drive_and_control_paths_are_dropped(self) -> None:
         malicious = [
             "../evil",

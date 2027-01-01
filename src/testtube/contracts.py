@@ -433,8 +433,10 @@ def _validate_impact_summary(impact_summary: dict[str, Any]) -> None:
     for key in _IMPACT_BOOL_FIELDS:
         if key in impact_summary and not isinstance(impact_summary[key], bool):
             raise ValidationError(f"plan: impact_summary.{key} must be a boolean")
-    if "changes" in impact_summary and not isinstance(impact_summary["changes"], list):
-        raise ValidationError("plan: impact_summary.changes must be a list")
+    if "changes" in impact_summary:
+        changes = impact_summary["changes"]
+        if not isinstance(changes, list) or not all(isinstance(item, dict) for item in changes):
+            raise ValidationError("plan: impact_summary.changes must be a list of objects")
 
 
 def parse_plan(raw: dict[str, Any]) -> RunPlan:
