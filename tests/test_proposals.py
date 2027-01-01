@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import io
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -16,9 +18,21 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
 from testtube.adapt.planner import build_plan
-from testtube.adapt.proposals import ProposalReport, generate_proposals, proposals_from_plan
+from testtube.adapt.proposals import Proposal, ProposalReport, generate_proposals, proposals_from_plan
 from testtube.cli import main as cli_main
-from testtube.contracts import canonical_sha256, load_manifest, parse_manifest, parse_plan, parse_policy
+from testtube.contracts import (
+    ValidationError,
+    canonical_sha256,
+    load_manifest,
+    load_plan,
+    parse_manifest,
+    parse_plan,
+    parse_policy,
+)
+from testtube.verify.evaluator import evaluate_run
+from testtube.verify.report import render_markdown_report
+
+_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 
 
 def _git(root: Path, *args: str) -> str:
@@ -527,6 +541,273 @@ class TestReportMarkdownProposals(unittest.TestCase):
             verified_report = (run_dir / "report.md").read_text(encoding="utf-8")
             self.assertIn("## Advisory Proposals (Non-Authoritative)", verified_report)
             self.assertIn("C.GAP", verified_report)
+
+
+def _clean_manifest_dict():
+    return {
+        "schema_version": 1,
+        "project": "proposal-test",
+        "contracts": [
+            {"id": "C.COVERED", "owner": "src/a.py", "intent": "Covered."},
+            {"id": "C.GAP", "owner": "src/gap.py", "intent": "Gap."},
+        ],
+        "tests": [
+            _command_test("T-A", ["C.COVERED"], ["src/a.py"]),
+            _command_test("T-GAP", ["C.GAP"], ["src/gap.py"]),
+        ],
+    }
+
+
+def _build_receipt(manifest):
+    policy = parse_policy(
+        {"schema_version": 1, "name": "p", "tier": "pr", "required_tiers": [], "required_tags": []}
+    )
+    plan = build_plan(manifest, tier="pr", policy=policy)
+    raw = {
+        "schema_version": 1,
+        "run_id": "unit-run",
+        "plan_hash": plan.plan_hash,
+        "manifest_hash": manifest.manifest_hash,
+        "candidate_sha": "abc123",
+        "environment": {"head_sha": "abc123", "tree_dirty": False, "snapshot_hash": "snap"},
+        "results": [
+            {
+                "test_id": item.test.id,
+                "contracts": list(item.test.contracts),
+                "status": "PASS",
+                "executed_cases": 1,
+                "passed_cases": 1,
+                "failed_cases": 0,
+                "exit_code": 0,
+                "duration_seconds": 0.1,
+                "timeout_seconds": item.test.timeout_seconds,
+                "artifacts": [],
+                "stdout_log": "",
+                "stderr_log": "",
+                "reason": "",
+            }
+            for item in plan.selected
+        ],
+    }
+    return evaluate_run(plan, raw, policy)
+
+
+class TestProposalAuditRemediation(unittest.TestCase):
+    def test_p1_1_malformed_impact_summary_does_not_crash(self) -> None:
+        report = generate_proposals(
+            impact_summary={"coverage_gaps": 5, "unmapped_files": {"a": 1}, "changed_files": "nope"}
+        )
+        self.assertEqual(report.coverage_gaps, ())
+        self.assertEqual(report.unmapped_files, ())
+        self.assertEqual(report.proposals, ())
+        self.assertTrue(report.to_dict()["advisory_only"])
+
+    def test_p1_1_parse_plan_fails_closed_on_malformed_impact_summary(self) -> None:
+        manifest = parse_manifest(_sample_tests_payload())
+        plan = build_plan(manifest, tier="pr")
+        raw = plan.to_dict()
+        raw["impact_summary"] = {"coverage_gaps": 5}
+        raw["plan_hash"] = canonical_sha256({k: v for k, v in raw.items() if k != "plan_hash"})
+        with self.assertRaises(ValidationError):
+            parse_plan(raw)
+
+        valid = plan.to_dict()
+        valid["impact_summary"] = {
+            "coverage_gaps": ["C.GAP"],
+            "changed_files": ["src/a.py"],
+            "fallback": False,
+            "git_ok": True,
+            "changes": [],
+        }
+        valid["plan_hash"] = canonical_sha256({k: v for k, v in valid.items() if k != "plan_hash"})
+        parsed = parse_plan(valid)
+        self.assertEqual(parsed.impact_summary["coverage_gaps"], ["C.GAP"])
+        self.assertEqual(canonical_sha256(parsed.payload_without_hash()), valid["plan_hash"])
+
+    def test_p1_2_traversal_drive_and_control_paths_are_dropped(self) -> None:
+        malicious = [
+            "../evil",
+            "C:/Windows/x.py",
+            "foo:C:/Windows/x.py",
+            "/etc/passwd",
+            "src/../../etc/passwd",
+            "bad\npath.md",
+            "bad\x00path.md",
+            "http://host/x",
+            "user@host",
+        ]
+        safe = ["src/safe.py", "data.txt", "sub/dir/file"]
+        report = generate_proposals(impact_summary={"unmapped_files": malicious + safe})
+        emitted = sorted(p.target_paths[0] for p in report.proposals if p.kind == "unmapped_change")
+        self.assertEqual(emitted, ["data.txt", "src/safe.py", "sub/dir/file"])
+        self.assertEqual(report.unmapped_files, ("data.txt", "src/safe.py", "sub/dir/file"))
+        for entry in malicious:
+            self.assertNotIn(entry, report.unmapped_files)
+
+    def test_p1_2_owner_traversal_drive_and_control_are_dropped(self) -> None:
+        for owner in ["../secret", "C:/Windows/x.py", "foo:C:/Windows/x.py", "bad\npath.md", "bad\x00path.md"]:
+            payload = _sample_tests_payload()
+            payload["contracts"][1]["owner"] = owner
+            manifest = parse_manifest(payload)
+            report = generate_proposals(manifest=manifest)
+            gap = next(p for p in report.proposals if p.kind == "coverage_gap")
+            self.assertNotIn(owner, gap.target_paths)
+            # Legitimate disabled-test path is still retained.
+            self.assertIn("src/legacy.py", gap.target_paths)
+
+    def test_p1_3_unicode_paths_produce_ascii_schema_valid_ids(self) -> None:
+        report = generate_proposals(
+            impact_summary={"unmapped_files": ["src/évil.py", "src/日本.py", "src/ok.py"]}
+        )
+        for prop in report.proposals:
+            self.assertTrue(_ID_PATTERN.match(prop.suggested_test_id), prop.suggested_test_id)
+            self.assertTrue(prop.suggested_test_id.isascii(), prop.suggested_test_id)
+            self.assertTrue(_ID_PATTERN.match(prop.proposal_id), prop.proposal_id)
+            self.assertTrue(prop.proposal_id.isascii(), prop.proposal_id)
+
+    def test_p2_4_generate_proposals_rejects_wrong_plan_type(self) -> None:
+        manifest = parse_manifest(_sample_tests_payload())
+        policy = parse_policy({"schema_version": 1, "name": "p", "tier": "pr"})
+        with self.assertRaises(ValidationError):
+            generate_proposals(manifest, {}, policy)  # type: ignore[arg-type]
+
+    def test_p2_5_proposal_ids_are_unique_and_bounded(self) -> None:
+        report = generate_proposals(
+            impact_summary={"unmapped_files": ["src/a b.py", "src/a-b.py", "x" * 200 + ".py"]}
+        )
+        ids = [p.proposal_id for p in report.proposals]
+        sugg = [p.suggested_test_id for p in report.proposals]
+        self.assertEqual(len(ids), len(set(ids)))
+        self.assertEqual(len(sugg), len(set(sugg)))
+        for ident in ids + sugg:
+            self.assertLessEqual(len(ident), 128)
+            self.assertTrue(ident.isascii())
+
+    def test_p2_6_propose_rejects_mismatched_plan_and_manifest(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root, manifest_path, policy_path, base_sha, head_sha = _repo_fixture(tmp)
+            plan_path = Path(tmp) / "plan.json"
+            rc, _ = _run_cli(
+                [
+                    "plan",
+                    "--project",
+                    str(root),
+                    "--manifest",
+                    str(manifest_path),
+                    "--policy",
+                    str(policy_path),
+                    "--base",
+                    base_sha,
+                    "--head",
+                    head_sha,
+                    "--out",
+                    str(plan_path),
+                ]
+            )
+            self.assertEqual(rc, 0)
+            # A second, different manifest must be rejected against the frozen plan.
+            other_data = json.loads(manifest_path.read_text(encoding="utf-8"))
+            other_data["project"] = "different-project"
+            other_path = Path(tmp) / "other.manifest.json"
+            other_path.write_text(json.dumps(other_data, indent=2) + "\n", encoding="utf-8")
+            rc, _ = _run_cli(
+                [
+                    "propose",
+                    "--project",
+                    str(root),
+                    "--manifest",
+                    str(other_path),
+                    "--plan",
+                    str(plan_path),
+                ]
+            )
+            self.assertEqual(rc, 3)
+
+    def test_p2_7_advisory_only_is_enforced(self) -> None:
+        with self.assertRaises(ValueError):
+            Proposal(
+                proposal_id="P",
+                kind="coverage_gap",
+                suggested_test_id="P",
+                target_paths=(),
+                contracts=(),
+                rationale="r",
+                confidence=0.5,
+                advisory_only=False,
+            )
+        with self.assertRaises(ValueError):
+            ProposalReport(
+                schema_version=1,
+                project="p",
+                advisory_only=False,
+                manifest_hash="",
+                plan_hash="",
+                coverage_gaps=(),
+                unmapped_files=(),
+                proposals=(),
+            )
+
+    def test_p2_8_plan_schema_ref_and_zero_proposal_output(self) -> None:
+        plan_schema = json.loads((ROOT / "schemas" / "plan.schema.json").read_text(encoding="utf-8"))
+        self.assertEqual(plan_schema["properties"]["proposals"], {"$ref": "proposals.schema.json"})
+
+        clean = parse_manifest(_clean_manifest_dict())
+        receipt = _build_receipt(clean)
+        empty_report = generate_proposals(manifest=clean, impact_summary={})
+        self.assertEqual(len(empty_report.proposals), 0)
+        text = render_markdown_report(receipt, proposals=empty_report)
+        self.assertNotIn("## Advisory Proposals", text)
+
+    def test_report_render_survives_malformed_receipt_impact_summary(self) -> None:
+        manifest = parse_manifest(_sample_tests_payload())
+        receipt = _build_receipt(manifest)
+        crafted = dataclasses.replace(
+            receipt,
+            impact_summary={"coverage_gaps": 5, "changed_files": "x", "unmapped_files": ["../evil"]},
+        )
+        text = render_markdown_report(crafted)
+        self.assertNotIn("## Advisory Proposals", text)
+        self.assertIn("## Impact Summary", text)
+
+    def test_explain_propose_without_manifest_still_works(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root, manifest_path, policy_path, base_sha, head_sha = _repo_fixture(tmp)
+            plan_path = Path(tmp) / "plan.json"
+            rc, _ = _run_cli(
+                [
+                    "plan",
+                    "--project",
+                    str(root),
+                    "--manifest",
+                    str(manifest_path),
+                    "--policy",
+                    str(policy_path),
+                    "--base",
+                    base_sha,
+                    "--head",
+                    head_sha,
+                    "--out",
+                    str(plan_path),
+                ]
+            )
+            self.assertEqual(rc, 0)
+            rc, stdout = _run_cli(
+                ["explain", "--plan", str(plan_path), "--test", "T-A", "--propose"]
+            )
+            self.assertEqual(rc, 0)
+            payload = json.loads(stdout)
+            self.assertTrue(payload["proposals"]["advisory_only"])
+            self.assertIn("C.GAP", payload["proposals"]["coverage_gaps"])
+            self.assertEqual(payload["proposals"]["unmapped_files"], ["src/unmapped.py"])
+
+
+def _sample_tests_payload() -> dict:
+    return {
+        "schema_version": 1,
+        "project": "proposal-test",
+        "contracts": _sample_contracts(),
+        "tests": _sample_tests(),
+    }
 
 
 if __name__ == "__main__":

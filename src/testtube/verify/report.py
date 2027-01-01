@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
@@ -10,6 +11,25 @@ from testtube.adapt.proposals import ProposalReport, generate_proposals
 from testtube.constants import JUNIT_FILENAME, RECEIPT_FILENAME, REPORT_MD_FILENAME, GateState, TestStatus
 from testtube.core.artifacts import write_json
 from testtube.models import VerificationReceipt
+
+_MD_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def _as_str_list(value: Any) -> list[str]:
+    """Coerce a possibly-malformed list to a list of strings (never raises)."""
+    if not isinstance(value, (list, tuple)):
+        return []
+    return [item for item in value if isinstance(item, str)]
+
+
+def _md_safe(value: Any, limit: int = 300) -> str:
+    """Sanitize untrusted text for inline Markdown: drop control chars/newlines,
+    neutralize backticks and backslashes, collapse whitespace, bound length."""
+    text = str(value)
+    text = _MD_CONTROL_RE.sub(" ", text)
+    text = text.replace("`", "'").replace("\\", "/")
+    text = re.sub(r"\s+", " ", text).strip()
+    return text[:limit]
 
 
 def _proposal_payload(receipt: VerificationReceipt, proposals: ProposalReport | dict[str, Any] | None) -> dict[str, Any] | None:
@@ -143,19 +163,20 @@ def render_markdown_report(
             lines.append(f"- **Comparison method:** `{impact.get('comparison_method')}`")
         fallback = impact.get("fallback_reason", "")
         lines.append(f"- **Fallback reason:** `{fallback}`" if fallback else "- **Fallback reason:** none")
-        changed_files = list(impact.get("changed_files", []) or [])
+        changed_files = _as_str_list(impact.get("changed_files"))
         lines.append(f"- **Changed files:** {len(changed_files)}")
         for path in changed_files:
-            lines.append(f"  - `{path}`")
-        coverage_gaps = list(impact.get("coverage_gaps", []) or [])
+            lines.append(f"  - `{_md_safe(path)}`")
+        coverage_gaps = _as_str_list(impact.get("coverage_gaps"))
         if coverage_gaps:
-            lines.append(f"- **Coverage gaps (affected contracts with zero enabled tests):** {', '.join(f'`{gap}`' for gap in coverage_gaps)}")
+            lines.append(f"- **Coverage gaps (affected contracts with zero enabled tests):** {', '.join(f'`{_md_safe(gap)}`' for gap in coverage_gaps)}")
         else:
             lines.append("- **Coverage gaps:** none")
 
     proposal_payload = _proposal_payload(receipt, proposals)
     if proposal_payload is not None:
-        proposal_items = list(proposal_payload.get("proposals", []) or [])
+        raw_items = proposal_payload.get("proposals")
+        proposal_items = [item for item in raw_items if isinstance(item, dict)] if isinstance(raw_items, list) else []
         if proposal_items:
             lines.extend(
                 [
@@ -166,17 +187,18 @@ def render_markdown_report(
                 ]
             )
             for item in proposal_items:
-                advisory_value = "true" if item.get("advisory_only", True) else "false"
+                advisory_value = "true" if item.get("advisory_only", True) is True else "false"
                 lines.append(
-                    f"- **{item.get('proposal_id', '')}** (`{item.get('kind', '')}`, "
-                    f"suggested test: `{item.get('suggested_test_id', '')}`, "
-                    f"confidence: `{item.get('confidence', '')}`, "
+                    f"- **{_md_safe(item.get('proposal_id', ''))}** "
+                    f"(`{_md_safe(item.get('kind', ''))}`, "
+                    f"suggested test: `{_md_safe(item.get('suggested_test_id', ''))}`, "
+                    f"confidence: `{_md_safe(item.get('confidence', ''))}`, "
                     f"advisory_only: `{advisory_value}`)"
                 )
-                targets = list(item.get("target_paths", []) or [])
+                targets = _as_str_list(item.get("target_paths"))
                 if targets:
-                    lines.append(f"  - Target paths: {', '.join(f'`{path}`' for path in targets)}")
-                lines.append(f"  - Rationale: {item.get('rationale', '')}")
+                    lines.append(f"  - Target paths: {', '.join(f'`{_md_safe(path)}`' for path in targets)}")
+                lines.append(f"  - Rationale: {_md_safe(item.get('rationale', ''), 400)}")
 
     lines.extend(
         [

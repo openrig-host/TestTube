@@ -45,10 +45,7 @@
         "disabled_tests": { "type": "array", "items": { "type": "string" } }
       }
     },
-    "proposals": {
-      "type": "object",
-      "description": "Optional advisory-only proposals attached by `plan --propose`; excluded from plan_hash."
-    },
+    "proposals": { "$ref": "proposals.schema.json" },
     "selected": {
       "type": "array",
       "items": {

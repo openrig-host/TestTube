@@ -342,6 +342,10 @@ def _cmd_propose(args: argparse.Namespace) -> int:
     plan_obj = None
     if args.plan:
         plan_obj = load_plan(Path(args.plan))
+        if manifest is not None and plan_obj.manifest_hash and plan_obj.manifest_hash != manifest.manifest_hash:
+            raise ValidationError(
+                "propose: --plan manifest_hash does not match --manifest"
+            )
     elif manifest is not None and (args.base is not None or args.head is not None):
         plan_obj = build_plan(
             manifest,

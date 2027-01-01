@@ -8,6 +8,7 @@ plan hashes, or verification gate verdicts.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -15,18 +16,29 @@ from typing import Any
 from testtube.adapt.git_diff import normalize_posix_path
 from testtube.adapt.impact import path_matches_declared
 from testtube.constants import SCHEMA_VERSION
+from testtube.contracts import ValidationError
 from testtube.models import Manifest, RunPlan, TestDefinition
 
 ADVISORY_ONLY = True
 KIND_COVERAGE_GAP = "coverage_gap"
 KIND_UNMAPPED_CHANGE = "unmapped_change"
 
+# A Windows/POSIX drive prefix anywhere (not only at position 1) is treated as
+# an absolute local path and rejected, e.g. ``C:/`` or ``foo:C:\\``.
+_DRIVE_RE = re.compile(r"[A-Za-z]:[/\\]")
+# All ASCII control characters (including NUL, newline, tab) are rejected in
+# untrusted path inputs.
+_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
+
 
 def _slug(value: str) -> str:
     text = normalize_posix_path(str(value)).upper()
     chars: list[str] = []
     for char in text:
-        if char.isalnum() or char in "._-":
+        # Restrict to ASCII alphanumerics so generated IDs always satisfy the
+        # schema pattern ``^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`` (non-ASCII is
+        # collapsed to a separator instead of leaking into the ID).
+        if (char.isascii() and char.isalnum()) or char in "._-":
             chars.append(char)
         else:
             chars.append("-")
@@ -36,29 +48,53 @@ def _slug(value: str) -> str:
     return slug or "ITEM"
 
 
-def _unique_test_id(base: str, used: set[str]) -> str:
-    candidate = base[:128]
+def _unique_id(base: str, used: set[str], max_len: int = 128) -> str:
+    candidate = base[:max_len]
     if candidate not in used:
         used.add(candidate)
         return candidate
     index = 2
     while True:
         suffix = f"-{index}"
-        candidate = base[: 128 - len(suffix)] + suffix
+        candidate = base[: max_len - len(suffix)] + suffix
         if candidate not in used:
             used.add(candidate)
             return candidate
         index += 1
 
 
-def _safe_owner_path(owner: str) -> str:
-    raw = (owner or "").strip()
-    if not raw or "://" in raw or "@" in raw:
+def _string_list(summary: dict[str, Any], key: str) -> list[str]:
+    """Return ``summary[key]`` as a list of non-empty strings.
+
+    Never raises: any non-list value or non-string entry is skipped, so a
+    malformed or tampered ``impact_summary`` cannot trigger a TypeError during
+    proposal generation, ``explain --propose``, or ``report.md`` rendering.
+    """
+    value = summary.get(key)
+    if not isinstance(value, (list, tuple)):
+        return []
+    items: list[str] = []
+    for entry in value:
+        if isinstance(entry, str) and entry.strip():
+            items.append(entry.strip())
+    return items
+
+
+def _safe_relative_path(value: str) -> str:
+    """Normalize an untrusted path and reject unsafe forms (fail closed)."""
+    raw = str(value or "").strip()
+    if not raw:
+        return ""
+    if _CONTROL_RE.search(raw):
+        return ""
+    if "://" in raw or "@" in raw:
         return ""
     normalized = normalize_posix_path(raw)
     if not normalized or normalized.startswith("/"):
+        # Reject POSIX absolute roots and (after normalization) UNC roots like
+        # ``//server/share``.
         return ""
-    if len(normalized) >= 2 and normalized[1] == ":":
+    if _DRIVE_RE.search(raw) or _DRIVE_RE.search(normalized):
         return ""
     try:
         parts = PurePosixPath(normalized).parts
@@ -66,10 +102,15 @@ def _safe_owner_path(owner: str) -> str:
         return ""
     if any(part == ".." for part in parts):
         return ""
-    last = normalized.rsplit("/", 1)[-1]
-    if "/" not in normalized and "." not in last:
-        return ""
     return normalized
+
+
+def _looks_like_path(normalized: str) -> bool:
+    """Heuristic: does an ``owner`` string represent a path rather than a team?"""
+    if not normalized:
+        return False
+    last = normalized.rsplit("/", 1)[-1]
+    return "/" in normalized or "." in last
 
 
 def _tests_by_contract(manifest: Manifest | None) -> dict[str, list[TestDefinition]]:
@@ -92,27 +133,6 @@ def _compute_manifest_coverage_gaps(manifest: Manifest | None) -> set[str]:
     return {contract.id for contract in manifest.contracts if contract.id not in covered}
 
 
-def _normalize_impact_summary(
-    impact_summary: Any,
-    plan: RunPlan | None,
-) -> tuple[dict[str, Any], RunPlan | None]:
-    if plan is None and impact_summary is not None and hasattr(impact_summary, "payload_without_hash"):
-        plan = impact_summary  # type: ignore[assignment]
-    if isinstance(impact_summary, RunPlan) or (impact_summary is not None and hasattr(impact_summary, "payload_without_hash")):
-        plan = impact_summary  # type: ignore[assignment]
-        impact_summary = plan.impact_summary
-    elif impact_summary is not None and not isinstance(impact_summary, dict) and hasattr(impact_summary, "summary"):
-        try:
-            impact_summary = impact_summary.summary()
-        except Exception:
-            impact_summary = None
-    if impact_summary is None and plan is not None:
-        impact_summary = plan.impact_summary
-    if not isinstance(impact_summary, dict):
-        return {}, plan
-    return impact_summary, plan
-
-
 @dataclass(frozen=True)
 class Proposal:
     proposal_id: str
@@ -124,6 +144,10 @@ class Proposal:
     confidence: float
     advisory_only: bool = ADVISORY_ONLY
 
+    def __post_init__(self) -> None:
+        if self.advisory_only is not True:
+            raise ValueError("Proposal must be advisory_only")
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "id": self.proposal_id,
@@ -134,7 +158,7 @@ class Proposal:
             "contracts": list(self.contracts),
             "rationale": self.rationale,
             "confidence": self.confidence,
-            "advisory_only": True,
+            "advisory_only": self.advisory_only,
         }
 
 
@@ -149,11 +173,15 @@ class ProposalReport:
     unmapped_files: tuple[str, ...]
     proposals: tuple[Proposal, ...]
 
+    def __post_init__(self) -> None:
+        if self.advisory_only is not True:
+            raise ValueError("ProposalReport must be advisory_only")
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "schema_version": self.schema_version,
             "project": self.project,
-            "advisory_only": True,
+            "advisory_only": self.advisory_only,
             "manifest_hash": self.manifest_hash,
             "plan_hash": self.plan_hash,
             "coverage_gaps": list(self.coverage_gaps),
@@ -172,53 +200,66 @@ def generate_proposals(
     manifest_hash: str = "",
     plan_hash: str = "",
 ) -> ProposalReport:
-    """Generate deterministic advisory coverage proposals without mutating inputs."""
-    summary, resolved_plan = _normalize_impact_summary(impact_summary, plan)
-    if project_root is not None:
-        # Accepted for API symmetry; proposals never read or write project files.
-        _ = Path(project_root)
+    """Generate deterministic advisory coverage proposals without mutating inputs.
 
-    project_name = project or (resolved_plan.project if resolved_plan else "") or (manifest.project if manifest else "unknown")
-    resolved_manifest_hash = manifest_hash or (resolved_plan.manifest_hash if resolved_plan else "") or (manifest.manifest_hash if manifest else "")
-    resolved_plan_hash = plan_hash or (resolved_plan.plan_hash if resolved_plan else "")
+    ``plan`` must be a ``RunPlan`` or ``None``. ``impact_summary`` may be a dict,
+    a ``RunPlan``/``ImpactResult`` (whose summary is extracted), or anything
+    malformed, which is safely ignored rather than raising.
+    """
+    if plan is not None and not isinstance(plan, RunPlan):
+        raise ValidationError("proposals: 'plan' must be a RunPlan or None")
 
-    gaps: set[str] = set()
-    if isinstance(summary, dict):
-        for item in summary.get("coverage_gaps", []) or []:
-            if isinstance(item, str) and item.strip():
-                gaps.add(item.strip())
-    gaps.update(_compute_manifest_coverage_gaps(manifest))
-    coverage_gap_ids = tuple(sorted(gaps))
+    if isinstance(impact_summary, RunPlan):
+        if plan is None:
+            plan = impact_summary
+        impact_summary = None
+    elif impact_summary is not None and not isinstance(impact_summary, dict):
+        summary_method = getattr(impact_summary, "summary", None)
+        if callable(summary_method):
+            try:
+                impact_summary = summary_method()
+            except Exception:
+                impact_summary = None
+        else:
+            impact_summary = None
+    if impact_summary is None and plan is not None:
+        impact_summary = plan.impact_summary
+    if not isinstance(impact_summary, dict):
+        impact_summary = {}
 
-    unmapped_set: set[str] = set()
-    if isinstance(summary, dict):
-        for item in summary.get("unmapped_files", []) or []:
-            if isinstance(item, str) and item.strip():
-                unmapped_set.add(normalize_posix_path(item))
-    unmapped_files = tuple(sorted(path for path in unmapped_set if path))
+    project_name = project or (plan.project if plan is not None else "") or (manifest.project if manifest else "unknown")
+    resolved_manifest_hash = manifest_hash or (plan.manifest_hash if plan is not None else "") or (manifest.manifest_hash if manifest else "")
+    resolved_plan_hash = plan_hash or (plan.plan_hash if plan is not None else "")
+
+    gap_set = set(_string_list(impact_summary, "coverage_gaps"))
+    gap_set.update(_compute_manifest_coverage_gaps(manifest))
+    coverage_gap_ids = tuple(sorted(gap_set))
+
+    unmapped_files = tuple(
+        sorted({p for p in (_safe_relative_path(x) for x in _string_list(impact_summary, "unmapped_files")) if p})
+    )
 
     contract_map = manifest.contract_map() if manifest is not None else {}
     tests_by_contract = _tests_by_contract(manifest)
-    used_ids: set[str] = set()
+    used_proposal_ids: set[str] = set()
+    used_test_ids: set[str] = set()
     proposals: list[Proposal] = []
 
     for contract_id in coverage_gap_ids:
         contract = contract_map.get(contract_id)
         target_paths: set[str] = set()
         if contract is not None:
-            owner_path = _safe_owner_path(contract.owner)
-            if owner_path:
+            owner_path = _safe_relative_path(contract.owner)
+            if owner_path and _looks_like_path(owner_path):
                 target_paths.add(owner_path)
         for test_def in tests_by_contract.get(contract_id, []):
             for declared in test_def.paths:
-                normalized = normalize_posix_path(declared)
-                if normalized:
-                    target_paths.add(normalized)
+                safe = _safe_relative_path(declared)
+                if safe:
+                    target_paths.add(safe)
         ordered_targets = tuple(sorted(target_paths))
-        suggested_id = _unique_test_id(
-            f"PROP-COVERAGE-{_slug(contract_id)}",
-            used_ids,
-        )
+        proposal_id = _unique_id(f"PROP-{_slug(contract_id)}", used_proposal_ids)
+        suggested_id = _unique_id(f"PROP-COVERAGE-{_slug(contract_id)}", used_test_ids)
         if contract is not None:
             intent = " ".join(contract.intent.split())[:160]
             intent_suffix = f" ({intent})" if intent else ""
@@ -234,7 +275,7 @@ def generate_proposals(
         confidence = 0.85 if ordered_targets else 0.7
         proposals.append(
             Proposal(
-                proposal_id=f"PROP-{_slug(contract_id)}",
+                proposal_id=proposal_id,
                 kind=KIND_COVERAGE_GAP,
                 suggested_test_id=suggested_id,
                 target_paths=ordered_targets,
@@ -249,21 +290,19 @@ def generate_proposals(
         related_contracts: list[str] = []
         if manifest is not None:
             for contract in manifest.contracts:
-                owner_path = _safe_owner_path(contract.owner)
+                owner_path = _safe_relative_path(contract.owner)
                 if owner_path and (
                     path_matches_declared(path, owner_path)
                     or path_matches_declared(owner_path, path)
                 ):
                     related_contracts.append(contract.id)
         related = tuple(sorted(set(related_contracts)))
-        suggested_id = _unique_test_id(
-            f"PROP-UNMAPPED-{_slug(path)}",
-            used_ids,
-        )
+        proposal_id = _unique_id(f"PROP-UNMAPPED-{_slug(path)}", used_proposal_ids)
+        suggested_id = _unique_id(f"PROP-UNMAPPED-{_slug(path)}", used_test_ids)
         target_text = ", ".join(related) if related else "none"
         proposals.append(
             Proposal(
-                proposal_id=f"PROP-UNMAPPED-{_slug(path)}",
+                proposal_id=proposal_id,
                 kind=KIND_UNMAPPED_CHANGE,
                 suggested_test_id=suggested_id,
                 target_paths=(path,),
