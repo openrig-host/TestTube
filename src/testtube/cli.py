@@ -100,8 +100,10 @@ def _cmd_discover(args: argparse.Namespace) -> int:
 
 def _cmd_plan(args: argparse.Namespace) -> int:
     project_root = Path(args.project).resolve()
-    manifest = load_manifest(Path(args.manifest))
-    policy = load_policy(Path(args.policy)) if args.policy else None
+    manifest_path = Path(args.manifest).resolve()
+    manifest = load_manifest(manifest_path)
+    policy_path = Path(args.policy).resolve() if args.policy else None
+    policy = load_policy(policy_path) if policy_path else None
     env = capture_environment(project_root)
     base_sha = resolve_git_sha(project_root, args.base) if args.base else env.head_sha
     head_sha = resolve_git_sha(project_root, args.head) if args.head else env.head_sha
@@ -111,6 +113,11 @@ def _cmd_plan(args: argparse.Namespace) -> int:
         baseline_sha=base_sha,
         candidate_sha=head_sha,
         policy=policy,
+        project_root=project_root,
+        base=args.base,
+        head=args.head,
+        manifest_path=manifest_path,
+        policy_path=policy_path,
     )
     out_path = Path(args.out).resolve()
     write_json(out_path, plan.to_dict())
@@ -121,6 +128,8 @@ def _cmd_plan(args: argparse.Namespace) -> int:
             "tier": plan.tier,
             "selected": len(plan.selected),
             "excluded": len(plan.excluded),
+            "fallback_reason": plan.fallback_reason,
+            "coverage_gaps": list(plan.impact_summary.get("coverage_gaps", [])),
         }
     )
     return int(ExitCode.PASS)
@@ -173,8 +182,10 @@ def _cmd_verify(args: argparse.Namespace) -> int:
 
 def _cmd_check(args: argparse.Namespace) -> int:
     project_root = Path(args.project).resolve()
-    manifest = load_manifest(Path(args.manifest))
-    policy = load_policy(Path(args.policy))
+    manifest_path = Path(args.manifest).resolve()
+    manifest = load_manifest(manifest_path)
+    policy_path = Path(args.policy).resolve()
+    policy = load_policy(policy_path)
     build_dir = _resolve_optional_build_dir(args.build_dir)
     extra_caps = tuple(args.capability or ())
     env = capture_environment(project_root, build_dir=build_dir, extra_capabilities=extra_caps)
@@ -187,6 +198,11 @@ def _cmd_check(args: argparse.Namespace) -> int:
         baseline_sha=base_sha,
         candidate_sha=head_sha,
         policy=policy,
+        project_root=project_root,
+        base=args.base,
+        head=args.head,
+        manifest_path=manifest_path,
+        policy_path=policy_path,
     )
     out_dir = validate_output_dir(args.out) if args.out else _default_run_dir(project_root, f"check-{tier}")
     results = execute_plan(
@@ -211,6 +227,8 @@ def _cmd_check(args: argparse.Namespace) -> int:
             "counts": receipt.counts,
             "failures": len(receipt.failures),
             "integrity_errors": list(receipt.integrity_errors),
+            "fallback_reason": plan.fallback_reason,
+            "coverage_gaps": list(plan.impact_summary.get("coverage_gaps", [])),
         }
     )
     return int(_gate_to_exit_code(receipt.gate))

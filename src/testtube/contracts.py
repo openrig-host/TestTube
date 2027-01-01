@@ -250,6 +250,37 @@ def _parse_test_definition(raw: Any, index: int, valid_contracts: set[str]) -> T
     )
 
 
+def _dedup_strings(items: list[str]) -> tuple[str, ...]:
+    seen: set[str] = set()
+    result: list[str] = []
+    for item in items:
+        if item not in seen:
+            seen.add(item)
+            result.append(item)
+    return tuple(result)
+
+
+def _parse_fallback_config(raw: dict[str, Any]) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Parse optional fallback glob/prefix configuration from a manifest."""
+    globs: list[str] = list(_optional_str_tuple(raw, "fallback_globs", "manifest"))
+    prefixes: list[str] = list(_optional_str_tuple(raw, "fallback_prefixes", "manifest"))
+
+    impact_raw = raw.get("impact")
+    if impact_raw is not None:
+        if not isinstance(impact_raw, dict):
+            raise ValidationError("manifest: 'impact' must be an object")
+        globs.extend(_optional_str_tuple(impact_raw, "fallback_globs", "manifest.impact"))
+        prefixes.extend(_optional_str_tuple(impact_raw, "fallback_prefixes", "manifest.impact"))
+        # Accept common aliases for global fallback file lists.
+        if "global_files" in impact_raw:
+            globs.extend(_optional_str_tuple(impact_raw, "global_files", "manifest.impact"))
+        if "global_globs" in impact_raw:
+            globs.extend(_optional_str_tuple(impact_raw, "global_globs", "manifest.impact"))
+        if "global_prefixes" in impact_raw:
+            prefixes.extend(_optional_str_tuple(impact_raw, "global_prefixes", "manifest.impact"))
+    return _dedup_strings(globs), _dedup_strings(prefixes)
+
+
 def parse_manifest(raw: dict[str, Any], source_path: str = "") -> Manifest:
     schema_version = _require_schema_version(raw, "manifest")
     project = _require_non_empty_str(raw, "project", "manifest")
@@ -278,12 +309,18 @@ def parse_manifest(raw: dict[str, Any], source_path: str = "") -> Manifest:
         seen_tests.add(test_def.id)
         tests.append(test_def)
 
-    hash_payload = {
+    fallback_globs, fallback_prefixes = _parse_fallback_config(raw)
+
+    hash_payload: dict[str, Any] = {
         "schema_version": schema_version,
         "project": project,
         "contracts": [c.to_dict() for c in contracts],
         "tests": [t.to_dict() for t in tests],
     }
+    if fallback_globs:
+        hash_payload["fallback_globs"] = list(fallback_globs)
+    if fallback_prefixes:
+        hash_payload["fallback_prefixes"] = list(fallback_prefixes)
     return Manifest(
         schema_version=schema_version,
         project=project,
@@ -291,6 +328,8 @@ def parse_manifest(raw: dict[str, Any], source_path: str = "") -> Manifest:
         tests=tuple(tests),
         manifest_hash=canonical_sha256(hash_payload),
         source_path=source_path,
+        fallback_globs=fallback_globs,
+        fallback_prefixes=fallback_prefixes,
     )
 
 
@@ -376,6 +415,11 @@ def parse_plan(raw: dict[str, Any]) -> RunPlan:
     )
     plan_hash = _require_non_empty_str(raw, "plan_hash", "plan")
 
+    impact_summary_raw = raw.get("impact_summary", {})
+    if not isinstance(impact_summary_raw, dict):
+        raise ValidationError("plan: 'impact_summary' must be an object")
+    impact_summary = dict(impact_summary_raw)
+
     raw_selected = raw.get("selected")
     if not isinstance(raw_selected, list):
         raise ValidationError("plan: 'selected' must be a list")
@@ -398,7 +442,14 @@ def parse_plan(raw: dict[str, Any]) -> RunPlan:
         seen_ids.add(test_def.id)
         required = _optional_bool(entry, "required", ctx, test_def.required)
         selection_reason = _require_non_empty_str(entry, "selection_reason", ctx)
-        selected.append(PlannedTest(test=test_def, required=required, selection_reason=selection_reason))
+        selected.append(
+            PlannedTest(
+                test=test_def,
+                required=required,
+                selection_reason=selection_reason,
+                matched_changed_files=_optional_str_tuple(entry, "matched_changed_files", ctx),
+            )
+        )
 
     raw_excluded = raw.get("excluded", [])
     if not isinstance(raw_excluded, list):
@@ -414,6 +465,7 @@ def parse_plan(raw: dict[str, Any]) -> RunPlan:
                 tier=_optional_str(entry, "tier", ctx, ""),
                 reason=_require_non_empty_str(entry, "reason", ctx),
                 tags=_optional_str_tuple(entry, "tags", ctx),
+                exclusion_reason=_optional_str(entry, "exclusion_reason", ctx, ""),
             )
         )
 
@@ -431,6 +483,7 @@ def parse_plan(raw: dict[str, Any]) -> RunPlan:
         plan_hash=plan_hash,
         created_at=created_at,
         global_budget_seconds=global_budget_seconds,
+        impact_summary=impact_summary,
     )
 
 

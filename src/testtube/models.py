@@ -78,6 +78,8 @@ class Manifest:
     tests: tuple[TestDefinition, ...]
     manifest_hash: str
     source_path: str = ""
+    fallback_globs: tuple[str, ...] = ()
+    fallback_prefixes: tuple[str, ...] = ()
 
     def contract_map(self) -> dict[str, Contract]:
         return {contract.id: contract for contract in self.contracts}
@@ -86,13 +88,18 @@ class Manifest:
         return {test.id: test for test in self.tests}
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        data: dict[str, Any] = {
             "schema_version": self.schema_version,
             "project": self.project,
             "contracts": [contract.to_dict() for contract in self.contracts],
             "tests": [test.to_dict() for test in self.tests],
             "manifest_hash": self.manifest_hash,
         }
+        if self.fallback_globs:
+            data["fallback_globs"] = list(self.fallback_globs)
+        if self.fallback_prefixes:
+            data["fallback_prefixes"] = list(self.fallback_prefixes)
+        return data
 
 
 @dataclass(frozen=True)
@@ -149,13 +156,17 @@ class PlannedTest:
     test: TestDefinition
     required: bool
     selection_reason: str
+    matched_changed_files: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        data: dict[str, Any] = {
             "test": self.test.to_dict(),
             "required": self.required,
             "selection_reason": self.selection_reason,
         }
+        if self.matched_changed_files:
+            data["matched_changed_files"] = list(self.matched_changed_files)
+        return data
 
 
 @dataclass(frozen=True)
@@ -164,10 +175,11 @@ class ExcludedTest:
     tier: str
     reason: str
     tags: tuple[str, ...] = ()
+    exclusion_reason: str = ""
 
     def to_dict(self) -> dict[str, Any]:
-        # 'tags' is omitted when empty so plans hashed before this field existed
-        # still recompute to their original plan_hash.
+        # Optional fields are omitted when empty so plans hashed before they
+        # existed still recompute to their original plan_hash.
         data: dict[str, Any] = {
             "test_id": self.test_id,
             "tier": self.tier,
@@ -175,6 +187,8 @@ class ExcludedTest:
         }
         if self.tags:
             data["tags"] = list(self.tags)
+        if self.exclusion_reason:
+            data["exclusion_reason"] = self.exclusion_reason
         return data
 
 
@@ -193,9 +207,10 @@ class RunPlan:
     plan_hash: str
     created_at: str
     global_budget_seconds: float
+    impact_summary: dict[str, Any] = field(default_factory=dict)
 
     def payload_without_hash(self) -> dict[str, Any]:
-        return {
+        data: dict[str, Any] = {
             "schema_version": self.schema_version,
             "project": self.project,
             "tier": self.tier,
@@ -209,6 +224,9 @@ class RunPlan:
             "created_at": self.created_at,
             "global_budget_seconds": self.global_budget_seconds,
         }
+        if self.impact_summary:
+            data["impact_summary"] = self.impact_summary
+        return data
 
     def to_dict(self) -> dict[str, Any]:
         data = self.payload_without_hash()
@@ -418,9 +436,10 @@ class VerificationReceipt:
     finished_at: str
     verified_at: str
     testtube_version: str
+    impact_summary: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        data: dict[str, Any] = {
             "schema_version": self.schema_version,
             "run_id": self.run_id,
             "project": self.project,
@@ -448,3 +467,6 @@ class VerificationReceipt:
             "verified_at": self.verified_at,
             "testtube_version": self.testtube_version,
         }
+        if self.impact_summary:
+            data["impact_summary"] = self.impact_summary
+        return data

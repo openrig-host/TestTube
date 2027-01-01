@@ -109,6 +109,32 @@ def render_markdown_report(receipt: VerificationReceipt) -> str:
     ]
     if receipt.artifact_hash:
         lines.append(f"- **Artifact hash:** `{receipt.artifact_hash[:16]}`")
+
+    if receipt.impact_summary:
+        impact = receipt.impact_summary
+        lines.extend(["", "## Impact Summary", ""])
+        base_ref = impact.get("base_ref", "")
+        head_ref = impact.get("head_ref", "")
+        base_sha = impact.get("base_sha", "")
+        head_sha = impact.get("head_sha", "")
+        if base_ref or base_sha:
+            lines.append(f"- **Base:** `{base_ref}` -> `{base_sha}`")
+        if head_ref or head_sha:
+            lines.append(f"- **Head:** `{head_ref}` -> `{head_sha}`")
+        if impact.get("comparison_method"):
+            lines.append(f"- **Comparison method:** `{impact.get('comparison_method')}`")
+        fallback = impact.get("fallback_reason", "")
+        lines.append(f"- **Fallback reason:** `{fallback}`" if fallback else "- **Fallback reason:** none")
+        changed_files = list(impact.get("changed_files", []) or [])
+        lines.append(f"- **Changed files:** {len(changed_files)}")
+        for path in changed_files:
+            lines.append(f"  - `{path}`")
+        coverage_gaps = list(impact.get("coverage_gaps", []) or [])
+        if coverage_gaps:
+            lines.append(f"- **Coverage gaps (affected contracts with zero enabled tests):** {', '.join(f'`{gap}`' for gap in coverage_gaps)}")
+        else:
+            lines.append("- **Coverage gaps:** none")
+
     lines.extend(
         [
             "",

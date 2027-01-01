@@ -11,11 +11,15 @@ TestTube is structured around strict dependency boundaries between three package
    - `artifacts.py`: capped redacted logs, artifact digests, and JSON persistence.
    - `runner.py`: validates frozen plan hashes and executes selected tests deterministically in plan order.
 2. `testtube.adapt`:
-   - `planner.py`: deterministic tier ordering, explicit selection/exclusion rationale, hashed `RunPlan`, and `explain_test`.
-   - Planned in v0.2: `git_diff.py`, `impact.py`, and `proposals.py`.
+   - `planner.py`: deterministic tier ordering and change-aware selection, explicit selection/exclusion rationale, hashed `RunPlan` (including optional `impact_summary`), and `explain_test`.
+   - `git_diff.py`: resolves base/head refs to commit SHAs, records the comparison method, parses `git diff --name-status -M` for added/modified/deleted/renamed/copied paths, and includes dirty/untracked working-tree entries from `git status --porcelain --untracked-files=all`. Fails closed with an explicit error when git is unavailable, the project is not a repository, refs cannot be resolved, or a command fails.
+   - `impact.py`: maps changed paths to manifest tests by exact file or directory prefix (normalized POSIX slashes), computes matched paths per test and affected contracts, reports coverage gaps (contracts with zero enabled tests), retains mandatory scope (`required_tiers`, `required_tags`, `smoke`, `critical`), and triggers conservative full-suite fallback with an explicit `fallback_reason` for manifest/policy changes, global build/config changes, unmapped changed files, deleted/disabled tests, or unavailable git history.
+   - Planned in v0.3: `proposals.py` (optional AI-assisted coverage proposals).
 3. `testtube.verify`:
    - `policy.py`: policy helpers and ISO-date expiration checks for `known_failures`.
    - `evaluator.py`: pure fail-closed gate evaluator producing `VerificationReceipt`.
    - `report.py`: writers for `receipt.json`, `junit.xml`, and `report.md`.
 
 Data validation and canonical SHA-256 hashing live in `contracts.py`; shared enums, exit codes, and redaction regexes live in `constants.py`; frozen dataclasses live in `models.py`.
+
+Change-aware planning is opt-in: supplying `--base` or `--head` (or calling `build_plan()` with `base`/`head` and `project_root`) runs `git_diff` and `impact`. Omitting both preserves the v0.1 static tier planner and its plan shape. New optional plan fields (`impact_summary`, per-test `matched_changed_files`, exclusion `exclusion_reason`) are omitted from the canonical hash payload when empty/default, so existing v0.1 plan hashes and manifests still validate. `VerificationReceipt` carries the plan's `impact_summary` into `receipt.json` and renders it in `report.md`.

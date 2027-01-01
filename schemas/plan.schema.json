@@ -27,7 +27,50 @@
     "created_at": { "type": "string" },
     "global_budget_seconds": { "type": "number", "exclusiveMinimum": 0 },
     "plan_hash": { "type": "string" },
-    "selected": { "type": "array" },
-    "excluded": { "type": "array" }
+    "impact_summary": {
+      "type": "object",
+      "properties": {
+        "base_ref": { "type": "string" },
+        "head_ref": { "type": "string" },
+        "base_sha": { "type": "string" },
+        "head_sha": { "type": "string" },
+        "comparison_method": { "type": "string" },
+        "changed_files": { "type": "array", "items": { "type": "string" } },
+        "changes": { "type": "array", "items": { "type": "object" } },
+        "fallback_reason": { "type": "string" },
+        "coverage_gaps": { "type": "array", "items": { "type": "string" } },
+        "affected_contracts": { "type": "array", "items": { "type": "string" } },
+        "unmapped_files": { "type": "array", "items": { "type": "string" } },
+        "deleted_tests": { "type": "array", "items": { "type": "string" } },
+        "disabled_tests": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "selected": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["test", "required", "selection_reason"],
+        "properties": {
+          "test": { "type": "object" },
+          "required": { "type": "boolean" },
+          "selection_reason": { "type": "string" },
+          "matched_changed_files": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    },
+    "excluded": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["test_id", "tier", "reason"],
+        "properties": {
+          "test_id": { "type": "string" },
+          "tier": { "type": "string" },
+          "reason": { "type": "string" },
+          "tags": { "type": "array", "items": { "type": "string" } },
+          "exclusion_reason": { "type": "string" }
+        }
+      }
+    }
   }
 }

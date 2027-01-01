@@ -49,6 +49,14 @@
     "started_at": { "type": "string" },
     "finished_at": { "type": "string" },
     "verified_at": { "type": "string" },
-    "testtube_version": { "type": "string" }
+    "testtube_version": { "type": "string" },
+    "impact_summary": {
+      "type": "object",
+      "properties": {
+        "changed_files": { "type": "array", "items": { "type": "string" } },
+        "fallback_reason": { "type": "string" },
+        "coverage_gaps": { "type": "array", "items": { "type": "string" } }
+      }
+    }
   }
 }
