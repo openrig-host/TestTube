@@ -105,4 +105,17 @@ Status reflects verified repository state at `f34d6f6` compared against `Fanfare
 
 ## 6. Baseline Execution Results
 
-_Pending Step 7 execution against `C:\fanfare-testtube` (`f34d6f685b074c7a3cb291836e2930d5fa20e5a0`)._
+Executed live via TestTube v0.1.0 against `C:\fanfare-testtube` (`qa/testtube-integration` @ `68cbf725550a6663fa3bc7925deb52193be5f6c6`, branched directly off `trunk` `f34d6f685b074c7a3cb291836e2930d5fa20e5a0`), built out-of-tree at `C:\fanfare-testtube-build` (`Release`, MSVC 19.51, CMake/CTest 4.3.1, JUCE 8 at `C:\JUCE` with ASIO).
+
+- **Run ID:** `852eefca336e` (`2027-01-01T15:12:16Z` to `2027-01-01T15:13:49Z`)
+- **Gate:** `PASS` (`release_eligible: true`, `tree_dirty: false`, `snapshot_changed: false`, exit `0`)
+- **Hashes:** manifest `3cf1c14d9371f1d9`, policy `beae29384c706d3a`, plan `6fe73479bf7fe723`, artifact `8293b21346beea05`
+- **Artifacts:** `.testtube-runs/fanfare-baseline/{receipt.json,junit.xml,report.md,logs/,native/}` (ignored by Git)
+
+| Test ID | Native Target | Status | Cases (P/F/S) | Duration (s) |
+| --- | --- | --- | --- | --- |
+| `FF-CTEST-AUDIO-SCAN` | `audio_path_scan` | `PASS` | `1/0/0` | `12.563` |
+| `FF-CTEST-OFFLINE-RENDER` | `selftest_offline_render` | `PASS` | `1/0/0` | `11.648` |
+| `FF-CTEST-UNIT` | `selftest_unit` | `PASS` | `1/0/0` | `67.767` |
+
+**Scope note:** Passing these three existing CTest targets establishes a green baseline for Fanfare's current headless test surface; it does not cover the open P0/P1 audit items in Section 5 above, GUI/web sweeps (`tools/run_release_qa.py`), macOS/CoreAudio, or real-rig stage checks.
