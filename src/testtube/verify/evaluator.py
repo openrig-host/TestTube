@@ -21,10 +21,115 @@ from testtube.models import Policy, RunPlan, VerificationReceipt
 from testtube.verify.policy import find_active_known_failure
 
 
+def _check_policy_binding_and_coverage(plan: RunPlan, policy: Policy) -> list[str]:
+    """Verify the plan is bound to the policy and independently satisfies its mandates.
+
+    The evaluator never trusts the planner: mandatory coverage is re-derived from
+    the plan's own recorded test definitions and exclusion entries.
+    """
+    errors: list[str] = []
+    mandates = bool(policy.required_tiers or policy.required_tags or policy.require_release_eligible)
+    if plan.policy_hash:
+        if plan.policy_hash != policy.policy_hash:
+            errors.append(
+                f"Policy hash differs from frozen plan: plan={plan.policy_hash}, policy={policy.policy_hash}"
+            )
+    elif mandates:
+        errors.append(
+            f"Plan is not bound to any policy, but policy {policy.name!r} declares mandatory "
+            "requirements (required_tiers/required_tags/require_release_eligible); "
+            "rebuild the plan with this policy before verifying"
+        )
+
+    for item in plan.selected:
+        test = item.test
+        mandated = test.tier in policy.required_tiers or any(
+            tag in policy.required_tags for tag in test.tags
+        )
+        if mandated and not item.required:
+            errors.append(
+                f"Plan marks policy-mandated test {test.id!r} as not required "
+                f"(tier {test.tier!r}, tags {list(test.tags)})"
+            )
+    for excl in plan.excluded:
+        if excl.tier in policy.required_tiers:
+            errors.append(
+                f"Plan excludes test {excl.test_id!r} from policy-required tier {excl.tier!r}"
+            )
+        missing_tags = sorted(set(excl.tags) & set(policy.required_tags))
+        if missing_tags:
+            errors.append(
+                f"Plan excludes test {excl.test_id!r} carrying policy-required tag(s) {missing_tags}"
+            )
+    return errors
+
+
+def _entry_case_count(entry: dict[str, Any], key: str, test_id: str, errors: list[str]) -> int:
+    value = entry.get(key, 0)
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        errors.append(f"Invalid {key} for {test_id!r}: {value!r}")
+        return 0
+    return value
+
+
+def _check_entry_evidence(entry: dict[str, Any], test_id: str, status: TestStatus) -> list[str]:
+    """Reject result evidence whose status contradicts its own counts and exit code."""
+    errors: list[str] = []
+    executed = _entry_case_count(entry, "executed_cases", test_id, errors)
+    passed = _entry_case_count(entry, "passed_cases", test_id, errors)
+    failed = _entry_case_count(entry, "failed_cases", test_id, errors)
+    _entry_case_count(entry, "skipped_cases", test_id, errors)
+
+    exit_code = entry.get("exit_code")
+    if exit_code is not None and (isinstance(exit_code, bool) or not isinstance(exit_code, int)):
+        errors.append(f"Invalid exit_code for {test_id!r}: {exit_code!r}")
+        exit_code = None
+
+    if passed > executed:
+        errors.append(
+            f"Inconsistent case counts for {test_id!r}: passed_cases {passed} exceeds executed_cases {executed}"
+        )
+
+    if status is TestStatus.KNOWN_FAIL:
+        errors.append(
+            f"Raw KNOWN_FAIL status for {test_id!r} is not valid evidence; "
+            "KNOWN_FAIL is derived exclusively during policy evaluation"
+        )
+    elif status is TestStatus.PASS:
+        problems: list[str] = []
+        if exit_code != 0:
+            problems.append(f"exit_code={exit_code!r}")
+        if executed < 1:
+            problems.append("zero executed_cases")
+        if passed < 1:
+            problems.append("zero passed_cases")
+        if failed != 0:
+            problems.append(f"failed_cases={failed}")
+        if problems:
+            errors.append(f"Inconsistent PASS evidence for {test_id!r}: " + ", ".join(problems))
+    elif status in DISQUALIFYING_FAIL_STATUSES:
+        nonzero_exit = isinstance(exit_code, int) and not isinstance(exit_code, bool) and exit_code != 0
+        if failed < 1 and not nonzero_exit:
+            errors.append(
+                f"Inconsistent {status.value} evidence for {test_id!r}: "
+                "no failed cases and no nonzero exit code"
+            )
+    return errors
+
+
+def _safe_int(value: Any) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
+def _safe_float(value: Any) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return 0.0
+    return float(value)
+
+
 def _check_plan_and_results_integrity(
     plan: RunPlan,
     raw_results: dict[str, Any],
-    policy: Policy,
 ) -> tuple[list[str], list[dict[str, Any]]]:
     errors: list[str] = []
 
@@ -45,10 +150,6 @@ def _check_plan_and_results_integrity(
     if raw_results.get("candidate_sha") != plan.candidate_sha:
         errors.append(
             f"Results candidate_sha mismatch: plan={plan.candidate_sha}, results={raw_results.get('candidate_sha')!r}"
-        )
-    if plan.policy_hash and plan.policy_hash != policy.policy_hash:
-        errors.append(
-            f"Policy hash differs from frozen plan: plan={plan.policy_hash}, policy={policy.policy_hash}"
         )
 
     for err in raw_results.get("runner_errors", []) or []:
@@ -77,10 +178,11 @@ def _check_plan_and_results_integrity(
             continue
         seen_ids.add(test_id)
         try:
-            TestStatus(entry.get("status"))
+            status = TestStatus(entry.get("status"))
         except ValueError:
             errors.append(f"Unknown test status for {test_id!r}: {entry.get('status')!r}")
             continue
+        errors.extend(_check_entry_evidence(entry, test_id, status))
         validated_entries.append(entry)
 
     required_ids = [item.test.id for item in plan.selected if item.required]
@@ -100,11 +202,26 @@ def evaluate_run(
     today: date | None = None,
 ) -> VerificationReceipt:
     """Evaluate normalized run results against a frozen RunPlan and Policy."""
-    integrity_errors, entries = _check_plan_and_results_integrity(plan, raw_results, policy)
+    integrity_errors, entries = _check_plan_and_results_integrity(plan, raw_results)
+    integrity_errors.extend(_check_policy_binding_and_coverage(plan, policy))
 
     pre_env = raw_results.get("pre_env") if isinstance(raw_results.get("pre_env"), dict) else {}
     tree_dirty = bool(pre_env.get("tree_dirty", False))
     snapshot_changed = bool(raw_results.get("snapshot_changed", False))
+    is_git_repo = bool(pre_env.get("is_git_repo", False))
+    head_sha = str(pre_env.get("head_sha", ""))
+    provenance_ok = is_git_repo and head_sha not in ("", "unknown")
+    candidate_known = plan.candidate_sha not in ("", "unknown")
+
+    if (policy.require_clean_tree or policy.require_release_eligible) and not provenance_ok:
+        integrity_errors.append(
+            "Clean-tree/release policy cannot be evaluated: no git source provenance "
+            "(project is not a git repository or HEAD is unresolvable)"
+        )
+    if policy.require_release_eligible and not candidate_known:
+        integrity_errors.append(
+            f"Release policy requires an established candidate SHA; plan candidate_sha is {plan.candidate_sha!r}"
+        )
 
     required_map = {item.test.id: item.required for item in plan.selected}
     counts: dict[str, int] = {
@@ -136,7 +253,9 @@ def evaluate_run(
         known_rule = None
 
         if raw_status is TestStatus.FAIL:
-            known_rule = find_active_known_failure(policy, test_id, today=today)
+            known_rule = find_active_known_failure(
+                policy, test_id, today=today, baseline_sha=plan.baseline_sha
+            )
             if known_rule is not None:
                 effective_status = TestStatus.KNOWN_FAIL
 
@@ -148,11 +267,11 @@ def evaluate_run(
             "required": is_required,
             "status": effective_status.value,
             "raw_status": raw_status.value,
-            "executed_cases": int(entry.get("executed_cases", 0)),
-            "passed_cases": int(entry.get("passed_cases", 0)),
-            "failed_cases": int(entry.get("failed_cases", 0)),
-            "skipped_cases": int(entry.get("skipped_cases", 0)),
-            "duration_seconds": float(entry.get("duration_seconds", 0.0)),
+            "executed_cases": _safe_int(entry.get("executed_cases")),
+            "passed_cases": _safe_int(entry.get("passed_cases")),
+            "failed_cases": _safe_int(entry.get("failed_cases")),
+            "skipped_cases": _safe_int(entry.get("skipped_cases")),
+            "duration_seconds": _safe_float(entry.get("duration_seconds")),
             "reason": redact_text(str(entry.get("reason", ""))),
             "stdout_log": str(entry.get("stdout_log", "")),
             "stderr_log": str(entry.get("stderr_log", "")),
@@ -223,7 +342,9 @@ def evaluate_run(
         release_eligible = False
     else:
         gate = GateState.PASS
-        release_eligible = (not tree_dirty) and (not snapshot_changed)
+        release_eligible = (
+            (not tree_dirty) and (not snapshot_changed) and provenance_ok and candidate_known
+        )
 
     return VerificationReceipt(
         schema_version=SCHEMA_VERSION,

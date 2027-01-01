@@ -10,8 +10,9 @@ import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from pathlib import Path
+from typing import BinaryIO
 
-from testtube.constants import WINDOWS_CRASH_CODES
+from testtube.constants import MAX_LOG_BYTES, WINDOWS_CRASH_CODES
 from testtube.models import DiscoveryItem, TestDefinition, TestExecutionResult
 
 
@@ -33,6 +34,8 @@ class SubprocessOutcome:
     duration_seconds: float
     timed_out: bool
     signal_number: int | None
+    stdout_truncated: bool = False
+    stderr_truncated: bool = False
 
 
 def _terminate_process_tree(proc: subprocess.Popen[bytes]) -> None:
@@ -74,18 +77,35 @@ def is_crash_exit_code(exit_code: int | None) -> tuple[bool, int | None]:
     return False, None
 
 
+def _read_capped(handle: BinaryIO, max_bytes: int) -> tuple[bytes, bool]:
+    """Read at most max_bytes from the start of a captured stream file."""
+    handle.seek(0, os.SEEK_END)
+    size = handle.tell()
+    handle.seek(0)
+    data = handle.read(min(size, max_bytes))
+    return data, size > max_bytes
+
+
 def run_subprocess_isolated(
     argv: list[str],
     cwd: Path,
     timeout_seconds: float,
     extra_env: dict[str, str] | None = None,
+    max_capture_bytes: int = MAX_LOG_BYTES,
 ) -> SubprocessOutcome:
-    """Execute argv without a shell, using an isolated temporary directory and tree kill on timeout."""
+    """Execute argv without a shell, using an isolated temporary directory and tree kill on timeout.
+
+    Stdout/stderr stream to temporary files so a noisy child cannot exhaust
+    runner memory; only the first max_capture_bytes of each stream are kept.
+    """
     with tempfile.TemporaryDirectory(prefix="testtube_") as isolated_tmp:
         env = os.environ.copy()
         env["TESTTUBE_TMPDIR"] = isolated_tmp
         env["TMP"] = isolated_tmp
         env["TEMP"] = isolated_tmp
+        # Verification must reflect current source: a same-size rewrite within
+        # the pyc mtime granularity would otherwise reuse stale bytecode.
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
         if extra_env:
             env.update(extra_env)
 
@@ -96,39 +116,44 @@ def run_subprocess_isolated(
         else:
             start_new_session = True
 
-        started = time.monotonic()
-        proc = subprocess.Popen(
-            argv,
-            cwd=str(cwd),
-            env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            shell=False,
-            creationflags=creationflags,
-            start_new_session=start_new_session,
-        )
-        timed_out = False
-        stdout = b""
-        stderr = b""
-        try:
-            stdout, stderr = proc.communicate(timeout=timeout_seconds)
-        except subprocess.TimeoutExpired:
-            timed_out = True
-            _terminate_process_tree(proc)
+        with tempfile.TemporaryFile() as out_tmp, tempfile.TemporaryFile() as err_tmp:
+            started = time.monotonic()
+            proc = subprocess.Popen(
+                argv,
+                cwd=str(cwd),
+                env=env,
+                stdout=out_tmp,
+                stderr=err_tmp,
+                shell=False,
+                creationflags=creationflags,
+                start_new_session=start_new_session,
+            )
+            timed_out = False
             try:
-                stdout, stderr = proc.communicate(timeout=5)
+                proc.wait(timeout=timeout_seconds)
             except subprocess.TimeoutExpired:
-                stdout, stderr = b"", b""
-        duration = time.monotonic() - started
-        exit_code = None if timed_out else proc.returncode
+                timed_out = True
+                _terminate_process_tree(proc)
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=5)
+            duration = time.monotonic() - started
+            exit_code = None if timed_out else proc.returncode
+            stdout, stdout_truncated = _read_capped(out_tmp, max_capture_bytes)
+            stderr, stderr_truncated = _read_capped(err_tmp, max_capture_bytes)
+
         _, sig_num = is_crash_exit_code(exit_code)
         return SubprocessOutcome(
             exit_code=exit_code,
-            stdout=stdout or b"",
-            stderr=stderr or b"",
+            stdout=stdout,
+            stderr=stderr,
             duration_seconds=duration,
             timed_out=timed_out,
             signal_number=sig_num,
+            stdout_truncated=stdout_truncated,
+            stderr_truncated=stderr_truncated,
         )
 
 

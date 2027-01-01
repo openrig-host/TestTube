@@ -15,9 +15,13 @@ def _tier_rank(tier: str) -> int:
 def _selected_for_tier(test_def: TestDefinition, target_tier: str, policy: Policy | None) -> tuple[bool, bool, str]:
     if not test_def.enabled:
         return False, False, "test disabled in manifest"
-    if policy is not None and policy.required_tags:
+    # Policy mandates are computed first so ordinary tier selection can never
+    # return early with required=false for a policy-required tier or tag.
+    if policy is not None:
         if any(tag in policy.required_tags for tag in test_def.tags):
             return True, True, f"matches policy required tag in {policy.name}"
+        if test_def.tier in policy.required_tiers:
+            return True, True, f"tier '{test_def.tier}' required by policy '{policy.name}'"
     if target_tier == "all":
         return True, test_def.required, "included in full-suite tier 'all'"
     if test_def.tier == target_tier:
@@ -25,8 +29,6 @@ def _selected_for_tier(test_def: TestDefinition, target_tier: str, policy: Polic
     if target_tier in TIER_PRIORITY and test_def.tier in TIER_PRIORITY:
         if TIER_PRIORITY[test_def.tier] <= TIER_PRIORITY[target_tier]:
             return True, test_def.required, f"tier '{test_def.tier}' included in '{target_tier}'"
-    if policy is not None and test_def.tier in policy.required_tiers:
-        return True, True, f"tier '{test_def.tier}' required by policy '{policy.name}'"
     return False, False, f"tier '{test_def.tier}' outside target tier '{target_tier}'"
 
 
@@ -48,7 +50,9 @@ def build_plan(
         if include:
             selected.append(PlannedTest(test=test_def, required=is_required, selection_reason=reason))
         else:
-            excluded.append(ExcludedTest(test_id=test_def.id, tier=test_def.tier, reason=reason))
+            excluded.append(
+                ExcludedTest(test_id=test_def.id, tier=test_def.tier, reason=reason, tags=test_def.tags)
+            )
 
     global_budget = policy.global_budget_seconds if policy else DEFAULT_GLOBAL_BUDGET_SECONDS
     policy_hash = policy.policy_hash if policy else ""

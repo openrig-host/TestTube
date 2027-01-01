@@ -35,12 +35,22 @@ def write_json(path: Path, payload: dict[str, Any]) -> None:
     path.write_text(json.dumps(payload, indent=2, sort_keys=False) + "\n", encoding="utf-8")
 
 
-def write_capped_log(path: Path, data: bytes, max_bytes: int = MAX_LOG_BYTES) -> tuple[bool, str]:
-    """Write a redacted, size-capped log file and return (truncated, redacted_preview)."""
+def write_capped_log(
+    path: Path,
+    data: bytes,
+    max_bytes: int = MAX_LOG_BYTES,
+    truncated: bool = False,
+) -> tuple[bool, str]:
+    """Write a redacted, size-capped log file and return (truncated, redacted_preview).
+
+    ``truncated`` reports that the source stream exceeded the capture cap
+    upstream; the data passed in is already capped to ``max_bytes``.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
     text = redact_text(data.decode("utf-8", errors="replace"))
     raw_redacted = text.encode("utf-8", errors="replace")
-    capped, truncated = cap_bytes(raw_redacted, max_bytes)
+    capped, capped_here = cap_bytes(raw_redacted, max_bytes)
+    truncated = truncated or capped_here
     if truncated:
         marker = f"\n[TESTTUBE: log truncated at {max_bytes} bytes]\n".encode("utf-8")
         path.write_bytes(capped + marker)
@@ -60,25 +70,19 @@ def file_sha256(path: Path) -> str:
     return hasher.hexdigest()
 
 
-def compute_artifact_digest(run_dir: Path, build_dir: Path | None = None, build_config: str = "") -> str:
-    """Hash available build artifacts (such as selftest binary) or return empty string."""
-    if build_dir is None or not build_dir.is_dir():
-        return ""
-    candidates: list[Path] = []
-    search_dirs = [build_dir]
-    if build_config:
-        search_dirs.insert(0, build_dir / build_config)
-    for name in ("selftest.exe", "selftest", "CTestTestfile.cmake"):
-        for directory in search_dirs:
-            candidate = directory / name
-            if candidate.is_file():
-                candidates.append(candidate)
-                break
-    if not candidates:
+def compute_artifact_digest(paths: list[Path]) -> str:
+    """Hash the exact executable files a run invoked, or return empty string.
+
+    Paths come from the adapters' own discovery/execution records, so the
+    receipt identifies the binaries that actually ran rather than hardcoded
+    filenames in the build tree.
+    """
+    existing = sorted({path.resolve() for path in paths if path.is_file()})
+    if not existing:
         return ""
     hasher = hashlib.sha256()
-    for path in sorted(set(candidates)):
-        hasher.update(path.name.encode("utf-8"))
+    for path in existing:
+        hasher.update(str(path).encode("utf-8"))
         hasher.update(b":")
         hasher.update(file_sha256(path).encode("ascii"))
         hasher.update(b"\n")

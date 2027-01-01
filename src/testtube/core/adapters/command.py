@@ -156,8 +156,12 @@ class CommandAdapter(TestAdapter):
                 reason=f"Failed to launch command: {exc}",
             )
 
-        out_trunc, out_preview = write_capped_log(stdout_path, outcome.stdout)
-        err_trunc, err_preview = write_capped_log(stderr_path, outcome.stderr)
+        out_trunc, out_preview = write_capped_log(
+            stdout_path, outcome.stdout, truncated=outcome.stdout_truncated
+        )
+        err_trunc, err_preview = write_capped_log(
+            stderr_path, outcome.stderr, truncated=outcome.stderr_truncated
+        )
 
         crashed, _ = is_crash_exit_code(outcome.exit_code)
         if outcome.timed_out:

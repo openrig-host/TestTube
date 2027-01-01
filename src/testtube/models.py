@@ -163,13 +163,19 @@ class ExcludedTest:
     test_id: str
     tier: str
     reason: str
+    tags: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        # 'tags' is omitted when empty so plans hashed before this field existed
+        # still recompute to their original plan_hash.
+        data: dict[str, Any] = {
             "test_id": self.test_id,
             "tier": self.tier,
             "reason": self.reason,
         }
+        if self.tags:
+            data["tags"] = list(self.tags)
+        return data
 
 
 @dataclass(frozen=True)
@@ -306,6 +312,7 @@ class TestExecutionResult:
     truncated_logs: bool = False
     timed_out: bool = False
     signal_number: int | None = None
+    artifact_paths: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -331,6 +338,7 @@ class TestExecutionResult:
             "truncated_logs": self.truncated_logs,
             "timed_out": self.timed_out,
             "signal_number": self.signal_number,
+            "artifact_paths": list(self.artifact_paths),
         }
 
 

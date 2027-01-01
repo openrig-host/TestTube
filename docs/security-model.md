@@ -13,9 +13,14 @@ Key enforcement points in code:
   - `shell=False` always.
   - Isolated per-invocation temp directory via `TMP`, `TEMP`, `TESTTUBE_TMPDIR`.
   - Bounded process-tree termination on timeout (`taskkill /T /F /PID` on Windows, `killpg` on POSIX).
+  - Subprocess output streams to temporary files with a hard capture cap, bounding runner memory regardless of child output volume.
 - `src/testtube/constants.py` and `src/testtube/core/artifacts.py`:
   - Caps persisted stdout/stderr logs at `262144` bytes.
   - Redacts common bearer tokens, GitHub PATs, API keys, query-string tokens, and `password=`/`token=` patterns before writing logs or receipts.
+  - Artifact digests hash the exact executables the adapters recorded as invoked, not hardcoded build-tree filenames.
 - `src/testtube/verify/evaluator.py`:
   - Verifies canonical SHA-256 hashes linking plan, manifest, candidate SHA, and policy.
+  - Enforces policy binding: unbound plans cannot be verified against policies with mandatory requirements, and bound plans must match the verification policy hash.
+  - Independently re-validates mandatory tier/tag coverage from the plan's own records.
+  - Rejects inconsistent result evidence (PASS without executed cases or with nonzero exit, raw KNOWN_FAIL, unsupported FAIL) and requires git provenance plus a known candidate SHA for release eligibility.
   - Rejects duplicate test IDs, missing required results, unknown statuses, and zero-test plans.

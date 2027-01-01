@@ -165,7 +165,8 @@ def execute_plan(
         or pre_env.tree_dirty != post_env.tree_dirty
         or pre_env.diff_hash != post_env.diff_hash
     )
-    artifact_hash = compute_artifact_digest(store.run_dir, build_dir=build_dir, build_config=build_config)
+    artifact_paths = sorted({path for item in results for path in item.artifact_paths})
+    artifact_hash = compute_artifact_digest([Path(path) for path in artifact_paths])
     finished_at = utc_now_iso()
 
     run_results = RunResults(

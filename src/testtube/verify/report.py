@@ -11,34 +11,21 @@ from testtube.models import VerificationReceipt
 
 
 def render_junit_xml(receipt: VerificationReceipt) -> str:
-    total = len(receipt.test_outcomes)
-    failed = sum(
-        1
-        for item in receipt.test_outcomes
-        if item["status"] in {TestStatus.FAIL.value, TestStatus.CRASH.value, TestStatus.TIMEOUT.value, TestStatus.FLAKY.value}
-    )
-    errors = sum(
-        1 for item in receipt.test_outcomes if item["status"] in {TestStatus.ERROR.value, TestStatus.NOT_RUN.value}
-    )
-    skipped = sum(
-        1
-        for item in receipt.test_outcomes
-        if item["status"] in {TestStatus.SKIPPED.value, TestStatus.KNOWN_FAIL.value}
-    )
+    fail_statuses = {
+        TestStatus.FAIL.value,
+        TestStatus.CRASH.value,
+        TestStatus.TIMEOUT.value,
+        TestStatus.FLAKY.value,
+    }
+    error_statuses = {TestStatus.ERROR.value, TestStatus.NOT_RUN.value}
+    skip_statuses = {TestStatus.SKIPPED.value, TestStatus.KNOWN_FAIL.value}
 
-    suite = ET.Element(
-        "testsuite",
-        attrib={
-            "name": f"testtube.{receipt.project}.{receipt.tier}",
-            "tests": str(total),
-            "failures": str(failed),
-            "errors": str(errors),
-            "skipped": str(skipped),
-        },
-    )
+    cases: list[ET.Element] = []
+    failed = 0
+    errors = 0
+    skipped = 0
     for item in receipt.test_outcomes:
-        case = ET.SubElement(
-            suite,
+        case = ET.Element(
             "testcase",
             attrib={
                 "classname": f"testtube.{receipt.project}",
@@ -48,23 +35,59 @@ def render_junit_xml(receipt: VerificationReceipt) -> str:
         )
         status = item["status"]
         reason = str(item.get("reason", ""))
-        if status in {TestStatus.FAIL.value, TestStatus.CRASH.value, TestStatus.TIMEOUT.value, TestStatus.FLAKY.value}:
+        if status in fail_statuses:
+            failed += 1
             fail_el = ET.SubElement(case, "failure", attrib={"type": status, "message": reason or status})
             fail_el.text = reason or status
-        elif status in {TestStatus.ERROR.value, TestStatus.NOT_RUN.value}:
+        elif status in error_statuses:
+            errors += 1
             err_el = ET.SubElement(case, "error", attrib={"type": status, "message": reason or status})
             err_el.text = reason or status
-        elif status in {TestStatus.SKIPPED.value, TestStatus.KNOWN_FAIL.value}:
+        elif status in skip_statuses:
+            skipped += 1
             ET.SubElement(case, "skipped", attrib={"message": reason or status})
+        cases.append(case)
 
-    if not receipt.test_outcomes and receipt.gate is not GateState.PASS:
-        case = ET.SubElement(
-            suite,
+    # A non-PASS gate must never render as an all-green JUnit report: when no
+    # test case carries a failure/error, add an explicit gate-level error case.
+    if receipt.gate is not GateState.PASS and (failed + errors) == 0:
+        errors += 1
+        details = "; ".join(receipt.integrity_errors)
+        if receipt.known_failures:
+            known = "; ".join(
+                f"{kf.get('test_id')}: {kf.get('issue')}" for kf in receipt.known_failures
+            )
+            details = f"{details}; known failures: {known}" if details else f"known failures: {known}"
+        if not details:
+            details = f"Gate {receipt.gate.value} with no failing test cases"
+            if not receipt.test_outcomes:
+                details += " and zero test outcomes"
+        gate_case = ET.Element(
             "testcase",
-            attrib={"classname": f"testtube.{receipt.project}", "name": "gate.integrity", "time": "0.0"},
+            attrib={
+                "classname": f"testtube.{receipt.project}",
+                "name": "gate.integrity",
+                "time": "0.0",
+            },
         )
-        err_el = ET.SubElement(case, "error", attrib={"type": receipt.gate.value, "message": "No test outcomes"})
-        err_el.text = "; ".join(receipt.integrity_errors) or "Zero test outcomes"
+        err_el = ET.SubElement(
+            gate_case, "error", attrib={"type": receipt.gate.value, "message": details[:1024]}
+        )
+        err_el.text = details[:4096]
+        cases.append(gate_case)
+
+    suite = ET.Element(
+        "testsuite",
+        attrib={
+            "name": f"testtube.{receipt.project}.{receipt.tier}",
+            "tests": str(len(cases)),
+            "failures": str(failed),
+            "errors": str(errors),
+            "skipped": str(skipped),
+        },
+    )
+    for case in cases:
+        suite.append(case)
 
     return '<?xml version="1.0" encoding="UTF-8"?>\n' + ET.tostring(suite, encoding="unicode") + "\n"
 

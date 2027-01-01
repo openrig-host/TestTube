@@ -413,6 +413,7 @@ def parse_plan(raw: dict[str, Any]) -> RunPlan:
                 test_id=_require_id(_require_non_empty_str(entry, "test_id", ctx), ctx),
                 tier=_optional_str(entry, "tier", ctx, ""),
                 reason=_require_non_empty_str(entry, "reason", ctx),
+                tags=_optional_str_tuple(entry, "tags", ctx),
             )
         )
 

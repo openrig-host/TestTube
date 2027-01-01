@@ -42,7 +42,18 @@ def _manifest_two_tests():
     )
 
 
+def _make_plan(manifest, tier: str = "pr", policy=None):
+    return build_plan(
+        manifest,
+        tier=tier,
+        baseline_sha="base1111",
+        candidate_sha="cand2222",
+        policy=policy,
+    )
+
+
 def _make_results(plan, statuses: dict[str, str], tree_dirty: bool = False, snapshot_changed: bool = False):
+    exit_codes = {"PASS": 0, "FAIL": 1, "CRASH": 1, "TIMEOUT": None, "SKIPPED": None}
     return {
         "schema_version": SCHEMA_VERSION,
         "run_id": "test-run",
@@ -50,7 +61,7 @@ def _make_results(plan, statuses: dict[str, str], tree_dirty: bool = False, snap
         "manifest_hash": plan.manifest_hash,
         "candidate_sha": plan.candidate_sha,
         "snapshot_changed": snapshot_changed,
-        "pre_env": {"tree_dirty": tree_dirty},
+        "pre_env": {"tree_dirty": tree_dirty, "is_git_repo": True, "head_sha": plan.candidate_sha},
         "runner_errors": [],
         "results": [
             {
@@ -58,9 +69,10 @@ def _make_results(plan, statuses: dict[str, str], tree_dirty: bool = False, snap
                 "contracts": ["C.1"],
                 "required": True,
                 "status": status,
-                "executed_cases": 1,
+                "exit_code": exit_codes.get(status),
+                "executed_cases": 0 if status == "SKIPPED" else 1,
                 "passed_cases": 1 if status == "PASS" else 0,
-                "failed_cases": 1 if status == "FAIL" else 0,
+                "failed_cases": 1 if status in {"FAIL", "CRASH", "TIMEOUT"} else 0,
                 "skipped_cases": 1 if status == "SKIPPED" else 0,
                 "duration_seconds": 0.01,
                 "reason": status,
@@ -74,7 +86,7 @@ class TestEvaluatorPrecedence(unittest.TestCase):
     def test_all_pass_clean_tree_is_release_eligible(self) -> None:
         manifest = _manifest_two_tests()
         policy = parse_policy({"schema_version": 1, "name": "pr"})
-        plan = build_plan(manifest, tier="pr", policy=policy)
+        plan = _make_plan(manifest, tier="pr", policy=policy)
         receipt = evaluate_run(plan, _make_results(plan, {"T-1": "PASS", "T-2": "PASS"}), policy)
         self.assertEqual(receipt.gate, GateState.PASS)
         self.assertTrue(receipt.release_eligible)
@@ -82,7 +94,7 @@ class TestEvaluatorPrecedence(unittest.TestCase):
     def test_fail_beats_inconclusive(self) -> None:
         manifest = _manifest_two_tests()
         policy = parse_policy({"schema_version": 1, "name": "pr"})
-        plan = build_plan(manifest, tier="pr", policy=policy)
+        plan = _make_plan(manifest, tier="pr", policy=policy)
         receipt = evaluate_run(plan, _make_results(plan, {"T-1": "FAIL", "T-2": "SKIPPED"}), policy)
         self.assertEqual(receipt.gate, GateState.FAIL)
         self.assertFalse(receipt.release_eligible)
@@ -90,7 +102,7 @@ class TestEvaluatorPrecedence(unittest.TestCase):
     def test_missing_capability_skip_is_inconclusive(self) -> None:
         manifest = _manifest_two_tests()
         policy = parse_policy({"schema_version": 1, "name": "pr"})
-        plan = build_plan(manifest, tier="pr", policy=policy)
+        plan = _make_plan(manifest, tier="pr", policy=policy)
         receipt = evaluate_run(plan, _make_results(plan, {"T-1": "PASS", "T-2": "SKIPPED"}), policy)
         self.assertEqual(receipt.gate, GateState.INCONCLUSIVE)
         self.assertFalse(receipt.release_eligible)
@@ -98,7 +110,7 @@ class TestEvaluatorPrecedence(unittest.TestCase):
     def test_tampered_plan_hash_is_inconclusive(self) -> None:
         manifest = _manifest_two_tests()
         policy = parse_policy({"schema_version": 1, "name": "pr"})
-        plan = build_plan(manifest, tier="pr", policy=policy)
+        plan = _make_plan(manifest, tier="pr", policy=policy)
         raw = _make_results(plan, {"T-1": "PASS", "T-2": "PASS"})
         raw["plan_hash"] = "deadbeef"
         receipt = evaluate_run(plan, raw, policy)
@@ -108,7 +120,7 @@ class TestEvaluatorPrecedence(unittest.TestCase):
     def test_duplicate_result_ids_fail_closed(self) -> None:
         manifest = _manifest_two_tests()
         policy = parse_policy({"schema_version": 1, "name": "pr"})
-        plan = build_plan(manifest, tier="pr", policy=policy)
+        plan = _make_plan(manifest, tier="pr", policy=policy)
         raw = _make_results(plan, {"T-1": "PASS", "T-2": "PASS"})
         raw["results"].append(dict(raw["results"][0]))
         receipt = evaluate_run(plan, raw, policy)
@@ -118,7 +130,7 @@ class TestEvaluatorPrecedence(unittest.TestCase):
     def test_missing_required_result_fails_closed(self) -> None:
         manifest = _manifest_two_tests()
         policy = parse_policy({"schema_version": 1, "name": "pr"})
-        plan = build_plan(manifest, tier="pr", policy=policy)
+        plan = _make_plan(manifest, tier="pr", policy=policy)
         raw = _make_results(plan, {"T-1": "PASS"})
         receipt = evaluate_run(plan, raw, policy)
         self.assertEqual(receipt.gate, GateState.INCONCLUSIVE)
@@ -127,7 +139,7 @@ class TestEvaluatorPrecedence(unittest.TestCase):
     def test_zero_required_tests_fails_closed(self) -> None:
         manifest = _manifest_two_tests()
         policy = parse_policy({"schema_version": 1, "name": "smoke"})
-        plan = build_plan(manifest, tier="smoke", policy=policy)
+        plan = _make_plan(manifest, tier="smoke", policy=policy)
         raw = _make_results(plan, {})
         receipt = evaluate_run(plan, raw, policy)
         self.assertEqual(receipt.gate, GateState.INCONCLUSIVE)
@@ -145,7 +157,7 @@ class TestEvaluatorPrecedence(unittest.TestCase):
                 ],
             }
         )
-        plan = build_plan(manifest, tier="pr", policy=dev_policy)
+        plan = _make_plan(manifest, tier="pr", policy=dev_policy)
         receipt = evaluate_run(
             plan,
             _make_results(plan, {"T-1": "PASS", "T-2": "FAIL"}),
@@ -174,7 +186,7 @@ class TestEvaluatorPrecedence(unittest.TestCase):
                 "require_release_eligible": True,
             }
         )
-        plan = build_plan(manifest, tier="pr", policy=release_policy)
+        plan = _make_plan(manifest, tier="pr", policy=release_policy)
         receipt = evaluate_run(
             plan,
             _make_results(plan, {"T-1": "PASS", "T-2": "PASS"}, tree_dirty=True),
