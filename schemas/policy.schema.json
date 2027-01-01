@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/openrig-host/TestTube/schemas/policy.schema.json",
+  "title": "TestTube Policy v1",
+  "type": "object",
+  "required": ["schema_version", "name"],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "name": { "type": "string", "minLength": 1 },
+    "tier": { "type": "string" },
+    "require_clean_tree": { "type": "boolean" },
+    "allow_known_failures": { "type": "boolean" },
+    "require_release_eligible": { "type": "boolean" },
+    "required_tiers": { "type": "array", "items": { "type": "string" } },
+    "required_tags": { "type": "array", "items": { "type": "string" } },
+    "global_budget_seconds": { "type": "number", "exclusiveMinimum": 0 },
+    "known_failures": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["test_id", "issue"],
+        "properties": {
+          "test_id": { "type": "string" },
+          "issue": { "type": "string" },
+          "baseline_sha": { "type": "string" },
+          "expires": { "type": "string" },
+          "reason": { "type": "string" }
+        }
+      }
+    }
+  }
+}

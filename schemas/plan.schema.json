@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/openrig-host/TestTube/schemas/plan.schema.json",
+  "title": "TestTube Run Plan v1",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "project",
+    "tier",
+    "baseline_sha",
+    "candidate_sha",
+    "manifest_hash",
+    "created_at",
+    "selected",
+    "excluded",
+    "plan_hash"
+  ],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "project": { "type": "string" },
+    "tier": { "type": "string" },
+    "baseline_sha": { "type": "string" },
+    "candidate_sha": { "type": "string" },
+    "manifest_hash": { "type": "string" },
+    "policy_hash": { "type": "string" },
+    "fallback_reason": { "type": "string" },
+    "created_at": { "type": "string" },
+    "global_budget_seconds": { "type": "number", "exclusiveMinimum": 0 },
+    "plan_hash": { "type": "string" },
+    "selected": { "type": "array" },
+    "excluded": { "type": "array" }
+  }
+}
