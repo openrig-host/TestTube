@@ -1,0 +1,68 @@
+{
+  "schema_version": 1,
+  "project": "minimal-example",
+  "contracts": [
+    {
+      "id": "MIN.CALC.ADDSUB.001",
+      "owner": "examples/minimal/src/calculator.py",
+      "intent": "Addition and subtraction return exact integer results.",
+      "status": "approved",
+      "risk": "high"
+    },
+    {
+      "id": "MIN.CALC.MULDIV.001",
+      "owner": "examples/minimal/src/calculator.py",
+      "intent": "Multiplication returns exact product and division rejects zero denominator.",
+      "status": "approved",
+      "risk": "high"
+    },
+    {
+      "id": "MIN.HW.PROBE.001",
+      "owner": "examples/minimal/README.md",
+      "intent": "Hardware-gated probe runs only when loopback capability is present.",
+      "status": "approved",
+      "risk": "medium"
+    }
+  ],
+  "tests": [
+    {
+      "id": "MIN-T-001",
+      "contracts": ["MIN.CALC.ADDSUB.001"],
+      "adapter": "command",
+      "command": ["${PYTHON}", "tests/test_calculator.py", "add_sub"],
+      "paths": ["src/calculator.py"],
+      "tags": ["smoke", "math"],
+      "tier": "pr",
+      "timeout_seconds": 15,
+      "required": true,
+      "enabled": true,
+      "description": "Verifies addition and subtraction contract."
+    },
+    {
+      "id": "MIN-T-002",
+      "contracts": ["MIN.CALC.MULDIV.001"],
+      "adapter": "command",
+      "command": ["${PYTHON}", "tests/test_calculator.py", "mul_div"],
+      "paths": ["src/calculator.py"],
+      "tags": ["math"],
+      "tier": "pr",
+      "timeout_seconds": 15,
+      "required": true,
+      "enabled": true,
+      "description": "Verifies multiplication and division-by-zero contract."
+    },
+    {
+      "id": "MIN-T-HW-001",
+      "contracts": ["MIN.HW.PROBE.001"],
+      "adapter": "command",
+      "command": ["${PYTHON}", "tests/test_calculator.py", "hw_probe"],
+      "tags": ["hardware"],
+      "tier": "release",
+      "required_capabilities": ["hardware-loopback"],
+      "timeout_seconds": 15,
+      "required": true,
+      "enabled": true,
+      "description": "Demonstrates INCONCLUSIVE when a required capability is absent."
+    }
+  ]
+}

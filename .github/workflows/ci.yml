@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+    branches: [main, "feat/**"]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  selftest:
+    name: TestTube (${{ matrix.os }}, Python ${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python-version: ["3.11", "3.13"]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Set up Python
+        uses: actions/setup-python@42375524e23c412d93fb67b49958b491fce38c38 # v5.4.0
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Run TestTube unit and end-to-end tests
+        env:
+          PYTHONPATH: src
+        run: python -m unittest discover -s tests -v
+
+      - name: Run minimal example PR check
+        env:
+          PYTHONPATH: src
+        run: >-
+          python -m testtube check
+          --project examples/minimal
+          --manifest examples/minimal/testtube.manifest.json
+          --policy examples/minimal/testtube.policy.json
+          --tier pr
+          --out .testtube-runs/ci-minimal
