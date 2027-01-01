@@ -119,7 +119,9 @@ def _pass_entry(test_id, **overrides):
 
 
 def _results(plan, entries, pre_env_overrides=None):
-    pre_env = {"tree_dirty": False, "is_git_repo": True, "head_sha": plan.candidate_sha}
+    pre_env = {
+        "tree_dirty": False, "is_git_repo": True, "head_sha": plan.candidate_sha, "git_status_ok": True
+    }
     if pre_env_overrides:
         pre_env.update(pre_env_overrides)
     return {
@@ -130,6 +132,7 @@ def _results(plan, entries, pre_env_overrides=None):
         "candidate_sha": plan.candidate_sha,
         "snapshot_changed": False,
         "pre_env": pre_env,
+        "post_env": dict(pre_env),
         "runner_errors": [],
         "results": entries,
     }

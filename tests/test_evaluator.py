@@ -61,7 +61,10 @@ def _make_results(plan, statuses: dict[str, str], tree_dirty: bool = False, snap
         "manifest_hash": plan.manifest_hash,
         "candidate_sha": plan.candidate_sha,
         "snapshot_changed": snapshot_changed,
-        "pre_env": {"tree_dirty": tree_dirty, "is_git_repo": True, "head_sha": plan.candidate_sha},
+        "pre_env": {
+            "tree_dirty": tree_dirty, "is_git_repo": True, "head_sha": plan.candidate_sha, "git_status_ok": True
+        },
+        "post_env": {"tree_dirty": tree_dirty, "git_status_ok": True},
         "runner_errors": [],
         "results": [
             {
@@ -90,6 +93,31 @@ class TestEvaluatorPrecedence(unittest.TestCase):
         receipt = evaluate_run(plan, _make_results(plan, {"T-1": "PASS", "T-2": "PASS"}), policy)
         self.assertEqual(receipt.gate, GateState.PASS)
         self.assertTrue(receipt.release_eligible)
+
+    def test_clean_tree_policy_requires_git_status_from_both_snapshots(self) -> None:
+        manifest = _manifest_two_tests()
+        for policy_flag in ("require_clean_tree", "require_release_eligible"):
+            policy = parse_policy({"schema_version": 1, "name": "clean", policy_flag: True})
+            plan = _make_plan(manifest, tier="pr", policy=policy)
+            for snapshot_key in ("pre_env", "post_env"):
+                with self.subTest(policy_flag=policy_flag, snapshot_key=snapshot_key):
+                    raw = _make_results(plan, {"T-1": "PASS", "T-2": "PASS"})
+                    self.assertTrue(evaluate_run(plan, raw, policy).release_eligible)
+                    raw[snapshot_key]["git_status_ok"] = False
+                    receipt = evaluate_run(plan, raw, policy)
+                    self.assertEqual(receipt.gate, GateState.INCONCLUSIVE)
+                    self.assertFalse(receipt.release_eligible)
+                    self.assertTrue(any("git status" in error for error in receipt.integrity_errors))
+
+    def test_legacy_results_can_pass_pr_without_release_eligibility(self) -> None:
+        policy = parse_policy({"schema_version": 1, "name": "pr"})
+        plan = _make_plan(_manifest_two_tests(), tier="pr", policy=policy)
+        raw = _make_results(plan, {"T-1": "PASS", "T-2": "PASS"})
+        for snapshot_key in ("pre_env", "post_env"):
+            del raw[snapshot_key]["git_status_ok"]
+        receipt = evaluate_run(plan, raw, policy)
+        self.assertEqual(receipt.gate, GateState.PASS)
+        self.assertFalse(receipt.release_eligible)
 
     def test_fail_beats_inconclusive(self) -> None:
         manifest = _manifest_two_tests()

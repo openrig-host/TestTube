@@ -38,6 +38,10 @@ Formal JSON Schemas live in `schemas/manifest.schema.json`, `schemas/policy.sche
 - `known_failures`: list of `{test_id, issue, baseline_sha?, expires?, reason?}` where `expires` is `YYYY-MM-DD`. A rule with `baseline_sha` only applies to runs whose plan baseline matches it exactly.
 - `global_budget_seconds`: cumulative run time budget, shared by CTest discovery and execution.
 
+Clean-tree and release policies require recorded success from Git status checks before and after execution.
+Older run results without this evidence can still pass policies that permit dirty trees, but cannot establish release eligibility.
+Rerun the checks to obtain release evidence.
+
 ## Policy Binding
 
 A plan records the hash of the policy it was built with. Verification fails closed (`INCONCLUSIVE`) when:

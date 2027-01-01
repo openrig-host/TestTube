@@ -206,17 +206,29 @@ def evaluate_run(
     integrity_errors.extend(_check_policy_binding_and_coverage(plan, policy))
 
     pre_env = raw_results.get("pre_env") if isinstance(raw_results.get("pre_env"), dict) else {}
-    tree_dirty = bool(pre_env.get("tree_dirty", False))
+    post_env = raw_results.get("post_env") if isinstance(raw_results.get("post_env"), dict) else {}
+    tree_dirty = bool(pre_env.get("tree_dirty", False) or post_env.get("tree_dirty", False))
+    require_clean_tree = policy.require_clean_tree or policy.require_release_eligible
+    missing_git_status = [
+        phase
+        for phase, env in (("before", pre_env), ("after", post_env))
+        if env.get("git_status_ok") is not True
+    ]
     snapshot_changed = bool(raw_results.get("snapshot_changed", False))
     is_git_repo = bool(pre_env.get("is_git_repo", False))
     head_sha = str(pre_env.get("head_sha", ""))
     provenance_ok = is_git_repo and head_sha not in ("", "unknown")
     candidate_known = plan.candidate_sha not in ("", "unknown")
 
-    if (policy.require_clean_tree or policy.require_release_eligible) and not provenance_ok:
+    if require_clean_tree and not provenance_ok:
         integrity_errors.append(
             "Clean-tree/release policy cannot be evaluated: no git source provenance "
             "(project is not a git repository or HEAD is unresolvable)"
+        )
+    if require_clean_tree and missing_git_status:
+        integrity_errors.append(
+            "Clean-tree/release policy requires a successful git status check "
+            f"before and after execution (missing evidence: {', '.join(missing_git_status)})"
         )
     if policy.require_release_eligible and not candidate_known:
         integrity_errors.append(
@@ -324,8 +336,7 @@ def evaluate_run(
     for excl in plan.excluded:
         unverified_scope.append(f"{excl.test_id}: excluded ({excl.reason})")
 
-    clean_tree_violation = tree_dirty and (policy.require_clean_tree or policy.require_release_eligible)
-    if clean_tree_violation:
+    if tree_dirty and require_clean_tree:
         integrity_errors.append("Dirty working tree violates clean-tree / release policy")
 
     if has_required_fail:
@@ -343,7 +354,11 @@ def evaluate_run(
     else:
         gate = GateState.PASS
         release_eligible = (
-            (not tree_dirty) and (not snapshot_changed) and provenance_ok and candidate_known
+            not tree_dirty
+            and not snapshot_changed
+            and not missing_git_status
+            and provenance_ok
+            and candidate_known
         )
 
     return VerificationReceipt(

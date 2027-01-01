@@ -230,6 +230,7 @@ class EnvironmentSnapshot:
     capabilities: tuple[str, ...]
     is_git_repo: bool
     tool_versions: dict[str, str] = field(default_factory=dict)
+    git_status_ok: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -244,6 +245,7 @@ class EnvironmentSnapshot:
             "testtube_version": self.testtube_version,
             "capabilities": list(self.capabilities),
             "is_git_repo": self.is_git_repo,
+            "git_status_ok": self.git_status_ok,
             "tool_versions": dict(self.tool_versions),
         }
 

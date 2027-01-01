@@ -95,6 +95,7 @@ def capture_environment(
     head_sha = "unknown"
     branch = "unknown"
     tree_dirty = False
+    git_status_ok = False
     dirty_files: list[str] = []
     diff_hash = hashlib.sha256(b"").hexdigest()
 
@@ -109,7 +110,8 @@ def capture_environment(
             if rc_br == 0 and br_out.strip():
                 branch = br_out.strip()
             rc_st, st_out = _run_quick([git_exe, "-C", str(resolved_root), "status", "--porcelain"])
-            if rc_st == 0:
+            git_status_ok = rc_st == 0
+            if git_status_ok:
                 lines = [line.rstrip() for line in st_out.splitlines() if line.strip()]
                 tree_dirty = bool(lines)
                 dirty_files = [line[3:].strip() if len(line) > 3 else line for line in lines]
@@ -141,6 +143,7 @@ def capture_environment(
         testtube_version=__version__,
         capabilities=detect_capabilities(resolved_root, build_dir, extra_capabilities),
         is_git_repo=is_git_repo,
+        git_status_ok=git_status_ok,
         tool_versions=tool_versions,
     )
 

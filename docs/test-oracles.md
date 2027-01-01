@@ -17,10 +17,10 @@ TestTube evaluates outcomes from structured native reports and exit codes, never
 ## Gate Aggregation Precedence
 
 1. Any required test in `{FAIL, CRASH, TIMEOUT, FLAKY}` -> `FAIL`, `release_eligible = false`.
-2. Any integrity error (hash mismatch, policy binding violation, mandatory-coverage violation, inconsistent evidence, duplicate ID, missing required result, zero required tests, snapshot mutation, dirty tree violating clean-tree policy, missing git provenance under a clean-tree/release policy) or any required test in `{ERROR, NOT_RUN, SKIPPED}` -> `INCONCLUSIVE`, `release_eligible = false`.
+2. Any integrity error (hash mismatch, policy binding violation, mandatory-coverage violation, inconsistent evidence, duplicate ID, missing required result, zero required tests, snapshot mutation, dirty tree violating clean-tree policy, missing Git provenance or missing evidence that Git status succeeded before and after execution under a clean-tree or release policy) or any required test in `{ERROR, NOT_RUN, SKIPPED}` -> `INCONCLUSIVE`, `release_eligible = false`.
 3. Any required `KNOWN_FAIL`:
    - If `policy.allow_known_failures` is `true` and `policy.require_release_eligible` is `false` -> `DEV_EXCEPTION`, `release_eligible = false`.
    - Otherwise -> `FAIL`, `release_eligible = false`.
-4. Otherwise -> `PASS`, `release_eligible = (not tree_dirty and not snapshot_changed and established git provenance and known candidate SHA)`.
+4. Otherwise the gate is `PASS`. Release eligibility requires a clean, unchanged tree, established Git provenance, a known candidate SHA, and successful Git status checks before and after execution.
 
 The JUnit report always reflects the gate: a non-`PASS` gate with no failing test case adds an explicit `gate.integrity` error case so CI consumers cannot read an inconclusive gate as green.
