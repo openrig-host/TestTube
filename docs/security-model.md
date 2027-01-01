@@ -13,7 +13,8 @@ Key enforcement points in code:
   - `shell=False` always.
   - Isolated per-invocation temp directory via `TMP`, `TEMP`, `TESTTUBE_TMPDIR`.
   - Bounded process-tree termination on timeout (`taskkill /T /F /PID` on Windows, `killpg` on POSIX).
-  - Subprocess output streams to temporary files with a hard capture cap, bounding runner memory regardless of child output volume.
+  - Subprocess output is drained on daemon threads into hard-capped buffers, bounding runner memory regardless of child output volume; completion waits for pipe EOF so children holding output handles cannot be orphaned mid-run.
+  - The Python bytecode cache is redirected into the isolated directory (`PYTHONPYCACHEPREFIX`) and cache writing is disabled (`PYTHONDONTWRITEBYTECODE`), so stale bytecode can never mask source changes.
 - `src/testtube/constants.py` and `src/testtube/core/artifacts.py`:
   - Caps persisted stdout/stderr logs at `262144` bytes.
   - Redacts common bearer tokens, GitHub PATs, API keys, query-string tokens, and `password=`/`token=` patterns before writing logs or receipts.

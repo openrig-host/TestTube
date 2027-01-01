@@ -9,7 +9,7 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from pathlib import Path
 
-from testtube.constants import TestStatus
+from testtube.constants import DISCOVERY_CAPTURE_BYTES, TestStatus
 from testtube.contracts import ValidationError, resolve_project_subpath
 from testtube.core.adapters.base import (
     AdapterContext,
@@ -127,35 +127,44 @@ class CTestAdapter(TestAdapter):
         build_config: str,
         selector: str,
         timeout_seconds: float = 30.0,
-    ) -> tuple[tuple[str, ...], tuple[str, ...], str]:
-        """Return (matched target names, resolved executable paths, error message)."""
+    ) -> tuple[tuple[str, ...], dict[str, str], str]:
+        """Return (matched target names, name->executable map for all tests, error).
+
+        The executable map covers every discovered test, not only selector
+        matches, so CTest fixtures that run alongside matched targets are
+        included in artifact provenance.
+        """
         argv = _base_ctest_argv(ctest_exe, build_dir, build_config) + ["--show-only=json-v1"]
-        outcome = run_subprocess_isolated(argv, cwd=build_dir, timeout_seconds=timeout_seconds)
+        outcome = run_subprocess_isolated(
+            argv,
+            cwd=build_dir,
+            timeout_seconds=timeout_seconds,
+            max_capture_bytes=DISCOVERY_CAPTURE_BYTES,
+        )
         if outcome.timed_out:
-            return (), (), "CTest discovery timed out"
+            return (), {}, "CTest discovery timed out"
         if outcome.exit_code != 0:
             err = outcome.stderr.decode("utf-8", errors="replace").strip()
             out = outcome.stdout.decode("utf-8", errors="replace").strip()
-            return (), (), f"CTest discovery failed (exit={outcome.exit_code}): {err or out}"
+            return (), {}, f"CTest discovery failed (exit={outcome.exit_code}): {err or out}"
         if outcome.stdout_truncated:
-            return (), (), "CTest discovery output exceeded the capture cap"
+            return (), {}, "CTest discovery output exceeded the capture cap"
         try:
             payload = json.loads(outcome.stdout.decode("utf-8", errors="replace"))
         except json.JSONDecodeError as exc:
-            return (), (), f"Invalid CTest JSON-v1 discovery output: {exc}"
+            return (), {}, f"Invalid CTest JSON-v1 discovery output: {exc}"
         raw_tests = payload.get("tests")
         if not isinstance(raw_tests, list):
-            return (), (), "CTest JSON-v1 discovery output missing 'tests' list"
+            return (), {}, "CTest JSON-v1 discovery output missing 'tests' list"
         pattern = re.compile(selector)
         matched: list[str] = []
-        executables: list[str] = []
+        exe_by_name: dict[str, str] = {}
         for entry in raw_tests:
             if not isinstance(entry, dict):
                 continue
             name = entry.get("name")
-            if not (isinstance(name, str) and pattern.search(name)):
+            if not isinstance(name, str):
                 continue
-            matched.append(name)
             command = entry.get("command")
             if isinstance(command, list) and command and isinstance(command[0], str):
                 exe_path = Path(command[0])
@@ -163,8 +172,10 @@ class CTestAdapter(TestAdapter):
                     exe_path = build_dir / exe_path
                 resolved = exe_path.resolve()
                 if resolved.is_file():
-                    executables.append(str(resolved))
-        return tuple(sorted(matched)), tuple(sorted(set(executables))), ""
+                    exe_by_name[name] = str(resolved)
+            if pattern.search(name):
+                matched.append(name)
+        return tuple(sorted(matched)), exe_by_name, ""
 
     def discover(self, test_def: TestDefinition, context: AdapterContext) -> DiscoveryItem:
         missing_caps = tuple(
@@ -200,7 +211,7 @@ class CTestAdapter(TestAdapter):
                 missing_capabilities=missing_caps,
                 reason="CTest build directory not available (pass --build-dir)",
             )
-        matched, _executables, error = self._discover_targets(
+        matched, _exe_by_name, error = self._discover_targets(
             ctest_exe, build_dir, context.build_config, test_def.native_selector
         )
         if error:
@@ -300,7 +311,7 @@ class CTestAdapter(TestAdapter):
             )
 
         disc_started = time.monotonic()
-        matched, executables, disc_err = self._discover_targets(
+        matched, exe_by_name, disc_err = self._discover_targets(
             ctest_exe,
             build_dir,
             context.build_config,
@@ -308,6 +319,7 @@ class CTestAdapter(TestAdapter):
             timeout_seconds=min(30.0, timeout_seconds),
         )
         disc_elapsed = time.monotonic() - disc_started
+        executables = tuple(sorted({exe_by_name[name] for name in matched if name in exe_by_name}))
         if disc_err or not matched:
             return TestExecutionResult(
                 test_id=test_def.id,
@@ -425,6 +437,18 @@ class CTestAdapter(TestAdapter):
         matched_set = set(matched)
         missing = sorted(matched_set - executed_names - disabled_names)
         disabled_matched = sorted(matched_set & disabled_names)
+        # Artifact provenance covers everything the report shows ran, including
+        # CTest fixtures that executed alongside the matched targets.
+        reported_names = executed_names | disabled_names
+        artifact_paths = tuple(
+            sorted(
+                {
+                    exe_by_name[name]
+                    for name in (matched_set | reported_names)
+                    if name in exe_by_name
+                }
+            )
+        )
 
         if junit.executed == 0 and not disabled_matched:
             return TestExecutionResult(
@@ -448,7 +472,7 @@ class CTestAdapter(TestAdapter):
                 reason="CTest executed zero test cases",
                 matched_targets=matched,
                 truncated_logs=out_trunc or err_trunc,
-                artifact_paths=executables,
+                artifact_paths=artifact_paths,
             )
 
         if crashed:
@@ -489,5 +513,5 @@ class CTestAdapter(TestAdapter):
             matched_targets=matched,
             truncated_logs=out_trunc or err_trunc,
             signal_number=outcome.signal_number,
-            artifact_paths=executables,
+            artifact_paths=artifact_paths,
         )

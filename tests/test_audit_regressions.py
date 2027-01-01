@@ -11,7 +11,10 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import os
 import shutil
+import signal
+import subprocess
 import sys
 import tempfile
 import time
@@ -694,6 +697,173 @@ class TestPlanHashCompatibility(unittest.TestCase):
         legacy_plan_json["plan_hash"] = old_hash
         parsed = parse_plan(legacy_plan_json)
         self.assertEqual(canonical_sha256(parsed.payload_without_hash()), old_hash)
+
+
+class TestRetestRunnerCompletion(unittest.TestCase):
+    """Retest finding: a launcher must not be reported complete while a child
+    that inherited its output handles is still running."""
+
+    def test_launcher_waits_for_inheriting_child(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            marker = root / "child_done.marker"
+            child = root / "child.py"
+            child.write_text(
+                "import time\n"
+                "time.sleep(2)\n"
+                f"open({str(marker)!r}, 'w').write('done')\n",
+                encoding="utf-8",
+            )
+            launcher = root / "launcher.py"
+            launcher.write_text(
+                "import subprocess, sys\n"
+                f"subprocess.Popen([sys.executable, {str(child)!r}])\n"
+                "sys.exit(0)\n",
+                encoding="utf-8",
+            )
+            started = time.monotonic()
+            outcome = run_subprocess_isolated(
+                [sys.executable, str(launcher)], cwd=root, timeout_seconds=15.0
+            )
+            elapsed = time.monotonic() - started
+            self.assertFalse(outcome.timed_out)
+            self.assertEqual(outcome.exit_code, 0)
+            self.assertTrue(
+                marker.is_file(),
+                "runner returned before the inheriting child finished",
+            )
+            self.assertGreaterEqual(elapsed, 1.5)
+
+    def test_inheriting_child_beyond_budget_is_timeout(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pid_file = root / "child.pid"
+            child = root / "child.py"
+            child.write_text(
+                "import os, time\n"
+                f"open({str(pid_file)!r}, 'w').write(str(os.getpid()))\n"
+                "time.sleep(30)\n",
+                encoding="utf-8",
+            )
+            launcher = root / "launcher.py"
+            launcher.write_text(
+                "import subprocess, sys\n"
+                f"subprocess.Popen([sys.executable, {str(child)!r}])\n"
+                "sys.exit(0)\n",
+                encoding="utf-8",
+            )
+            try:
+                outcome = run_subprocess_isolated(
+                    [sys.executable, str(launcher)], cwd=root, timeout_seconds=2.0
+                )
+                self.assertTrue(outcome.timed_out)
+                self.assertIsNone(outcome.exit_code)
+            finally:
+                if pid_file.is_file():
+                    pid = int(pid_file.read_text(encoding="utf-8").strip())
+                    if os.name == "nt":
+                        subprocess.run(
+                            ["taskkill", "/F", "/PID", str(pid)],
+                            capture_output=True,
+                            check=False,
+                        )
+                    else:
+                        try:
+                            os.kill(pid, signal.SIGKILL)
+                        except OSError:
+                            pass
+
+
+class TestRetestBytecodeIsolation(unittest.TestCase):
+    """Retest finding: PYTHONDONTWRITEBYTECODE alone still allows reading a
+    stale .pyc; the cache must be redirected so existing bytecode is never used."""
+
+    def test_existing_stale_pyc_is_not_read(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            module = root / "a.py"
+            module.write_text("VALUE = 1\n", encoding="utf-8")
+            main = root / "main.py"
+            main.write_text(
+                "import a, sys\nsys.stdout.write(str(a.VALUE))\n", encoding="utf-8"
+            )
+            env = os.environ.copy()
+            env.pop("PYTHONDONTWRITEBYTECODE", None)
+            env.pop("PYTHONPYCACHEPREFIX", None)
+            setup = subprocess.run(
+                [sys.executable, str(main)],
+                cwd=root,
+                env=env,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(setup.stdout, b"1")
+            pyc_cache = root / "__pycache__"
+            self.assertTrue(any(pyc_cache.glob("a.*.pyc")), "setup did not create a pyc")
+
+            # Same-size edit with the original timestamp: the existing pyc
+            # still validates, so only cache redirection can prevent stale reads.
+            original_ns = module.stat().st_mtime_ns
+            module.write_text("VALUE = 2\n", encoding="utf-8")
+            os.utime(module, ns=(original_ns, original_ns))
+
+            outcome = run_subprocess_isolated(
+                [sys.executable, str(main)], cwd=root, timeout_seconds=30.0
+            )
+            self.assertEqual(
+                outcome.stdout,
+                b"2",
+                f"stale bytecode was read instead of current source: {outcome.stdout!r}",
+            )
+
+
+class TestRetestDiscoveryCapture(unittest.TestCase):
+    """Retest finding: the persisted-log cap must not limit CTest discovery."""
+
+    def test_large_discovery_json_within_extended_cap(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            names = ["target_alpha"] + [f"load_{i:04d}_" + "x" * 90 for i in range(3000)]
+            fake = _write_fake_ctest(root, names, junit_cases=("target_alpha",))
+            manifest = _ctest_manifest(selector="target_alpha")
+            adapter = CTestAdapter(ctest_executable=str(fake))
+            item = adapter.discover(manifest.tests[0], _ctx(root))
+            self.assertTrue(item.found, item.reason)
+            self.assertEqual(item.matched_targets, ("target_alpha",))
+            result = adapter.execute(manifest.tests[0], True, _ctx(root), 30.0)
+            self.assertEqual(result.status, TestStatus.PASS, result.reason)
+
+
+class TestRetestFixtureArtifacts(unittest.TestCase):
+    """Retest finding: CTest fixture executables that run alongside matched
+    targets must be covered by the artifact digest paths."""
+
+    def test_fixture_executables_included_in_artifact_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            exe_a = bin_dir / "alpha.exe"
+            exe_a.write_bytes(b"MZ-alpha")
+            exe_f = bin_dir / "fixture.exe"
+            exe_f.write_bytes(b"MZ-fixture")
+            fake = _write_fake_ctest(
+                root,
+                ["alpha", "fixture_setup"],
+                junit_cases=("alpha", "fixture_setup"),
+                commands={"alpha": str(exe_a), "fixture_setup": str(exe_f)},
+            )
+            manifest = _ctest_manifest(selector="alpha")
+            adapter = CTestAdapter(ctest_executable=str(fake))
+            result = adapter.execute(manifest.tests[0], True, _ctx(root), 30.0)
+            self.assertEqual(result.status, TestStatus.PASS, result.reason)
+            paths = set(result.artifact_paths)
+            self.assertIn(str(exe_a.resolve()), paths)
+            self.assertIn(
+                str(exe_f.resolve()),
+                paths,
+                "fixture executable missing from artifact provenance",
+            )
 
 
 if __name__ == "__main__":

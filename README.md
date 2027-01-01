@@ -4,7 +4,7 @@ An open-source, change-aware software testing framework that combines automated 
 
 ## Status
 
-**v0.1.1 (Alpha):** Milestone 0 (charter and Fanfare traceability ledger) and Milestone 1 (Core execution + minimal Verify + static tier planner) are implemented. v0.1.1 remediates all findings from the independent v0.1.0 audit: policy binding and mandatory-coverage enforcement, CTest disabled-target and partial-execution handling, result-evidence validation, git provenance requirements for release eligibility, baseline-pinned known failures, exact-executable artifact hashing, shared discovery budgets, bounded output capture, and gate-consistent JUnit reports (54 selftests). Git-diff impact analysis (Adapt v0.2), optional AI-assisted coverage proposals (v0.3), and bounded repair loops (v0.4) are planned follow-ups.
+**v0.1.2 (Alpha):** Milestone 0 (charter and Fanfare traceability ledger) and Milestone 1 (Core execution + minimal Verify + static tier planner) are implemented. v0.1.1 remediated all findings from the first independent audit (policy binding, mandatory coverage, CTest disabled-target handling, evidence validation, provenance, artifact hashing, bounded capture, gate-consistent JUnit); v0.1.2 remediated the retest findings (pipe-EOF completion semantics, stale-bytecode reads, discovery capture cap, fixture artifact coverage). 59 selftests. Git-diff impact analysis (Adapt v0.2), optional AI-assisted coverage proposals (v0.3), and bounded repair loops (v0.4) are planned follow-ups.
 
 ## Three Components
 

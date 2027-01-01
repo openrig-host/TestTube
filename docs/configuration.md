@@ -24,7 +24,7 @@ Formal JSON Schemas live in `schemas/manifest.schema.json`, `schemas/policy.sche
 - `KNOWN_FAIL` is derived exclusively by the verifier from a raw `FAIL` plus an active policy rule; a raw `KNOWN_FAIL` in results is rejected as invalid evidence.
 - CTest targets reported as `disabled`/`notrun` in the JUnit report are counted as disabled, never as passed. A required test whose matched targets were disabled or missing from the report cannot report `PASS`.
 - Discovered CTest targets are reconciled against executed JUnit cases; partial execution yields `ERROR`.
-- Subprocess output is captured to temporary files with a hard byte cap, so excessive output cannot exhaust runner memory; truncation is recorded on the result.
+- Subprocess output is drained on daemon threads into hard-capped buffers, so excessive output cannot exhaust runner memory; truncation is recorded on the result. Completion waits for output pipe EOF as well as process exit, so a launcher is not reported complete while children holding its output handles are still running. The bytecode cache is redirected into the fresh isolated directory and cache writing is disabled, so executions always reflect current source. CTest discovery JSON uses a dedicated larger capture cap (16 MiB) than persisted logs.
 
 ## Policy (`testtube.policy.json`)
 

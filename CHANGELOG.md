@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.2 — 2027-01-01
+
+Remediation of the v0.1.1 independent retest findings (two High, two Medium), with 5 additional regression tests (suite now 59).
+
+- Core: subprocess completion again waits for output pipe EOF, not just process exit — a launcher whose children inherited its output handles is no longer reported complete before those children finish (regression introduced by the v0.1.1 temp-file capture). Output is drained on daemon threads into capped buffers, so memory stays bounded.
+- Core: the bytecode cache is redirected into the fresh isolated directory (`PYTHONPYCACHEPREFIX`) in addition to `PYTHONDONTWRITEBYTECODE`, so pre-existing stale `.pyc` files can never be read — executions always reflect current source.
+- Core (CTest): discovery JSON gets a dedicated 16 MiB capture cap (`DISCOVERY_CAPTURE_BYTES`) instead of the 256 KiB persisted-log cap, so large native suites no longer fail discovery.
+- Core (CTest): artifact provenance now covers every executable reported in the JUnit output, including CTest fixtures that run alongside matched targets.
+- Compatibility: the saved Fanfare baseline still re-verifies PASS with zero integrity errors.
+
 ## 0.1.1 — 2027-01-01
 
 Remediation of the independent v0.1.0 audit (all four P0 and seven P1 findings), with 26 permanent regression tests (`tests/test_audit_regressions.py`; suite now 54 tests).

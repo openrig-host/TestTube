@@ -9,6 +9,9 @@ SCHEMA_VERSION = 1
 DEFAULT_TIMEOUT_SECONDS = 60.0
 DEFAULT_GLOBAL_BUDGET_SECONDS = 1800.0
 MAX_LOG_BYTES = 262_144
+# CTest JSON-v1 discovery output is parsed, not persisted; large native suites
+# legitimately exceed the log cap, so discovery gets a larger bounded capture.
+DISCOVERY_CAPTURE_BYTES = 16 * 1024 * 1024
 PYTHON_TOKEN = "${PYTHON}"
 DEFAULT_RUN_DIR_NAME = ".testtube-runs"
 PLAN_FILENAME = "plan.json"

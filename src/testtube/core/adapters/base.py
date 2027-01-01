@@ -6,6 +6,7 @@ import os
 import signal
 import subprocess
 import tempfile
+import threading
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
@@ -77,13 +78,46 @@ def is_crash_exit_code(exit_code: int | None) -> tuple[bool, int | None]:
     return False, None
 
 
-def _read_capped(handle: BinaryIO, max_bytes: int) -> tuple[bytes, bool]:
-    """Read at most max_bytes from the start of a captured stream file."""
-    handle.seek(0, os.SEEK_END)
-    size = handle.tell()
-    handle.seek(0)
-    data = handle.read(min(size, max_bytes))
-    return data, size > max_bytes
+class _CappedBuffer:
+    """Keeps at most max_bytes while a pipe is drained without bound."""
+
+    def __init__(self, max_bytes: int) -> None:
+        self.max_bytes = max_bytes
+        self._data = bytearray()
+        self.total_bytes = 0
+
+    def add(self, chunk: bytes) -> None:
+        self.total_bytes += len(chunk)
+        remaining = self.max_bytes - len(self._data)
+        if remaining > 0:
+            self._data.extend(chunk[:remaining])
+
+    def result(self) -> tuple[bytes, bool]:
+        return bytes(self._data), self.total_bytes > self.max_bytes
+
+
+def _drain_pipe(stream: BinaryIO, buffer: _CappedBuffer) -> None:
+    """Continuously drain a pipe so a noisy child never blocks on a full buffer."""
+    try:
+        while True:
+            chunk = stream.read1(65536)
+            if not chunk:
+                break
+            buffer.add(chunk)
+    except (OSError, ValueError):
+        pass
+
+
+def _close_when_drained(threads: tuple[threading.Thread, ...], streams: tuple[BinaryIO, ...]) -> None:
+    """Close pipe streams once their drain threads finish (detached-child case)."""
+    for thread in threads:
+        thread.join()
+    for stream in streams:
+        try:
+            if stream is not None:
+                stream.close()
+        except OSError:
+            pass
 
 
 def run_subprocess_isolated(
@@ -95,17 +129,22 @@ def run_subprocess_isolated(
 ) -> SubprocessOutcome:
     """Execute argv without a shell, using an isolated temporary directory and tree kill on timeout.
 
-    Stdout/stderr stream to temporary files so a noisy child cannot exhaust
-    runner memory; only the first max_capture_bytes of each stream are kept.
+    Stdout/stderr are drained on daemon threads into capped buffers, so memory
+    stays bounded no matter how much the child prints. Completion waits for
+    pipe EOF as well as process exit: a launcher whose children inherited its
+    output handles is not reported complete until those children finish or the
+    time budget expires (the same semantics as communicate()).
     """
     with tempfile.TemporaryDirectory(prefix="testtube_") as isolated_tmp:
         env = os.environ.copy()
         env["TESTTUBE_TMPDIR"] = isolated_tmp
         env["TMP"] = isolated_tmp
         env["TEMP"] = isolated_tmp
-        # Verification must reflect current source: a same-size rewrite within
-        # the pyc mtime granularity would otherwise reuse stale bytecode.
+        # Verification must reflect current source: redirect the bytecode cache
+        # into the fresh isolated directory so no stale .pyc can be read, and
+        # disable writing new caches entirely.
         env["PYTHONDONTWRITEBYTECODE"] = "1"
+        env["PYTHONPYCACHEPREFIX"] = str(Path(isolated_tmp) / "pycache")
         if extra_env:
             env.update(extra_env)
 
@@ -116,33 +155,70 @@ def run_subprocess_isolated(
         else:
             start_new_session = True
 
-        with tempfile.TemporaryFile() as out_tmp, tempfile.TemporaryFile() as err_tmp:
-            started = time.monotonic()
-            proc = subprocess.Popen(
-                argv,
-                cwd=str(cwd),
-                env=env,
-                stdout=out_tmp,
-                stderr=err_tmp,
-                shell=False,
-                creationflags=creationflags,
-                start_new_session=start_new_session,
-            )
-            timed_out = False
+        started = time.monotonic()
+        deadline = started + timeout_seconds
+        proc = subprocess.Popen(
+            argv,
+            cwd=str(cwd),
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            shell=False,
+            creationflags=creationflags,
+            start_new_session=start_new_session,
+        )
+        out_buffer = _CappedBuffer(max_capture_bytes)
+        err_buffer = _CappedBuffer(max_capture_bytes)
+        out_thread = threading.Thread(
+            target=_drain_pipe, args=(proc.stdout, out_buffer), daemon=True
+        )
+        err_thread = threading.Thread(
+            target=_drain_pipe, args=(proc.stderr, err_buffer), daemon=True
+        )
+        out_thread.start()
+        err_thread.start()
+
+        timed_out = False
+        try:
+            proc.wait(timeout=timeout_seconds)
+            # Process exited; wait for output EOF (children still holding the
+            # pipes) within the remaining budget.
+            remaining = deadline - time.monotonic()
+            out_thread.join(timeout=max(0.0, remaining))
+            err_thread.join(timeout=max(0.0, remaining))
+            if out_thread.is_alive() or err_thread.is_alive():
+                raise subprocess.TimeoutExpired(proc.args, timeout_seconds)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            _terminate_process_tree(proc)
+            grace_deadline = time.monotonic() + 5.0
             try:
-                proc.wait(timeout=timeout_seconds)
+                proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
-                timed_out = True
-                _terminate_process_tree(proc)
+                proc.kill()
+                proc.wait(timeout=5)
+            out_thread.join(timeout=max(0.0, grace_deadline - time.monotonic()))
+            err_thread.join(timeout=max(0.0, grace_deadline - time.monotonic()))
+
+        duration = time.monotonic() - started
+        exit_code = None if timed_out else proc.returncode
+        stdout, stdout_truncated = out_buffer.result()
+        stderr, stderr_truncated = err_buffer.result()
+        if not out_thread.is_alive() and not err_thread.is_alive():
+            for stream in (proc.stdout, proc.stderr):
                 try:
-                    proc.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-                    proc.wait(timeout=5)
-            duration = time.monotonic() - started
-            exit_code = None if timed_out else proc.returncode
-            stdout, stdout_truncated = _read_capped(out_tmp, max_capture_bytes)
-            stderr, stderr_truncated = _read_capped(err_tmp, max_capture_bytes)
+                    if stream is not None:
+                        stream.close()
+                except OSError:
+                    pass
+        else:
+            # A detached grandchild still holds a pipe open; a reaper thread
+            # closes the streams once draining finishes so no handles leak.
+            threading.Thread(
+                target=_close_when_drained,
+                args=((out_thread, err_thread), (proc.stdout, proc.stderr)),
+                daemon=True,
+            ).start()
 
         _, sig_num = is_crash_exit_code(exit_code)
         return SubprocessOutcome(
