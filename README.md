@@ -22,12 +22,13 @@ An open-source, change-aware software testing framework that combines automated 
 - **Adapt:** currently provides deterministic static tier planning (`smoke`, `pr`, `nightly`, `release`, `all`) and `explain`. Change-aware git-diff impact analysis lands in v0.2.
 - **Verify:** evaluates run results against a frozen policy using strict fail-closed precedence (`FAIL` > `INCONCLUSIVE` > `DEV_EXCEPTION` > `PASS`) and emits `receipt.json`, `junit.xml`, and `report.md`.
 
-## What TestTube Is Not
+## What TestTube Does
 
-- Not a replacement for native C++/Python/JS unit test frameworks.
-- Not an AI judge that overrides assertions, measurements, or approved specs.
-- Not a release publisher or signing system.
-- Not a guarantee that passing tests proves real-time safety or absence of bugs.
+TestTube helps teams verify software changes with repeatable tests and clear evidence. It brings existing test tools together, identifies tests relevant to a change, and records the results against the code and requirements being checked.
+
+For Fanfare, TestTube is being developed to support automated MIDI, audio, persistence, concurrency and regression testing. As the project grows, it can incorporate AI-assisted analysis and broader verification workflows.
+
+Every result should show what was tested, what passed or failed, and what remains unverified.
 
 ## Quickstart (No External Dependencies, No AI Required)
 
